@@ -195,7 +195,7 @@ DEFAULTS_SESSAO = {
     "manter_conectado": True,
     "ultimo_acesso": int(time_mod.time()),
     "aviso_expirado": False,
-    "tema": "claro",
+    "tema": "escuro",
     "pagina": "Agenda",
     "mostrar_novo_ag": False,
     "mostrar_nova_os": False,
@@ -241,73 +241,83 @@ def fechar_paineis_abertos():
 
 
 # =========================================================
-# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + LOGOS + LAYOUT
+# TEMA VIBRANTE + TOPO FIXO + ABA SUBINDO (BOTTOM SHEET)
 # =========================================================
 def aplicar_tema(modo: str):
     if modo == "escuro":
         cores = {
-            "bg": "#0F1117",
-            "surface": "#191C26",
-            "surface_soft": "#151822",
-            "border": "#2E3345",
-            "text": "#F3F4F6",
+            "bg": "#0F111A",
+            "surface": "#181C29",
+            "sheet_bg": "#1B1F2E",
+            "surface_soft": "#141722",
+            "border": "#2B3146",
+            "text": "#F8FAFC",
             "muted": "#9CA3AF",
-            "input_bg": "#131620",
-            "purple": "#5E2285",
-            "purple_hover": "#4B1A6B",
-            "purple_soft_bg": "#2B193D",
+            "input_bg": "#121520",
+            "header_grad": "linear-gradient(135deg, #4B1574 0%, #6A1FA3 55%, #7E22CE 100%)",
+            "purple": "#7C2AE8",
+            "purple_hover": "#681DD0",
+            "purple_glow": "rgba(147, 51, 234, 0.45)",
+            "purple_soft_bg": "#26163B",
             "purple_soft_text": "#E9D5FF",
-            "purple_soft_border": "#4C2570",
-            "red": "#C8102E",
-            "red_hover": "#A50D26",
-            "red_soft_bg": "#3A1820",
-            "red_soft_text": "#FCA5A5",
-            "late_card_bg": "#3B1219",
-            "late_card_border": "#EF4444",
-            "late_card_text": "#FEE2E2",
-            "late_card_sub": "#FCA5A5",
-            "green": "#22B85E",
-            "green_hover": "#199A4C",
-            "green_card_bg": "#10281E",
-            "green_card_border": "#1F573C",
+            "purple_soft_border": "#4C257A",
+            "red": "#E11D48",
+            "red_hover": "#BE123C",
+            "red_soft_bg": "#3B1320",
+            "red_soft_text": "#FDA4AF",
+            "late_card_bg": "#34101A",
+            "late_card_border": "#F43F5E",
+            "late_card_text": "#FFE4E6",
+            "late_card_sub": "#FDA4AF",
+            "green": "#16B364",
+            "green_hover": "#129352",
+            "green_card_bg": "#0F291F",
+            "green_card_border": "#1F5D40",
             "green_card_text": "#A7F3D0",
-            "green_badge_bg": "#153D2A",
+            "green_badge_bg": "#13422D",
             "green_badge_text": "#6EE7B7",
-            "amber_bg": "#33260E",
+            "amber_bg": "#36270B",
             "amber_text": "#FDE68A",
-            "sec_btn_bg": "#222634",
+            "sec_btn_bg": "#202536",
             "sec_btn_text": "#E5E7EB",
-            "sec_btn_border": "#363C52",
-            "nav_active_line": "#C084FC",
-            "dot_bg": "#E9D5FF",
-            "dot_border": "#E9D5FF",
-            "shadow": "0 4px 14px rgba(0, 0, 0, 0.35)",
-            "nav_shadow": "0 -4px 20px rgba(0, 0, 0, 0.45)",
+            "sec_btn_border": "#333A52",
+            "nav_bg": "#141724",
+            "nav_active_line": "#A855F7",
+            "dot_bg": "#FFFFFF",
+            "dot_border": "#FFFFFF",
+            "handle_bg": "rgba(255, 255, 255, 0.28)",
+            "backdrop_bg": "rgba(5, 7, 13, 0.62)",
+            "shadow": "0 6px 18px rgba(0, 0, 0, 0.38)",
+            "sheet_shadow": "0 -14px 42px rgba(0, 0, 0, 0.65)",
+            "nav_shadow": "0 -4px 22px rgba(0, 0, 0, 0.50)",
         }
     else:
         cores = {
-            "bg": "#F4F5F7",
+            "bg": "#F3F2F8",
             "surface": "#FFFFFF",
-            "surface_soft": "#F9FAFB",
-            "border": "#E5E7EB",
-            "text": "#1F2937",
+            "sheet_bg": "#FFFFFF",
+            "surface_soft": "#F8F7FC",
+            "border": "#E4E1EE",
+            "text": "#18181B",
             "muted": "#6B7280",
             "input_bg": "#F9FAFB",
-            "purple": "#4E1A6B",
-            "purple_hover": "#3D1355",
-            "purple_soft_bg": "#EFE6F8",
-            "purple_soft_text": "#4E1A6B",
-            "purple_soft_border": "#D8C2EE",
-            "red": "#C41230",
-            "red_hover": "#A10E27",
-            "red_soft_bg": "#FDE8EC",
-            "red_soft_text": "#B91C1C",
+            "header_grad": "linear-gradient(135deg, #4E1A6B 0%, #6D229E 55%, #7E22CE 100%)",
+            "purple": "#6D229E",
+            "purple_hover": "#55187E",
+            "purple_glow": "rgba(109, 34, 158, 0.28)",
+            "purple_soft_bg": "#F1E6FC",
+            "purple_soft_text": "#581C87",
+            "purple_soft_border": "#D8BDF4",
+            "red": "#DC143C",
+            "red_hover": "#B50F30",
+            "red_soft_bg": "#FFE4E8",
+            "red_soft_text": "#BE123C",
             "late_card_bg": "#FEE2E2",
             "late_card_border": "#DC2626",
             "late_card_text": "#7F1D1D",
             "late_card_sub": "#991B1B",
-            "green": "#28B85B",
-            "green_hover": "#1E9B4B",
+            "green": "#16B364",
+            "green_hover": "#129352",
             "green_card_bg": "#EAF8EF",
             "green_card_border": "#BCE8CC",
             "green_card_text": "#065F46",
@@ -317,11 +327,15 @@ def aplicar_tema(modo: str):
             "amber_text": "#92400E",
             "sec_btn_bg": "#FFFFFF",
             "sec_btn_text": "#374151",
-            "sec_btn_border": "#D1D5DB",
-            "nav_active_line": "#4E1A6B",
-            "dot_bg": "#FFFFFF",
-            "dot_border": "#4E1A6B",
-            "shadow": "0 2px 10px rgba(17, 24, 39, 0.06)",
+            "sec_btn_border": "#D6D3E3",
+            "nav_bg": "#FFFFFF",
+            "nav_active_line": "#6D229E",
+            "dot_bg": "transparent",
+            "dot_border": "#FFFFFF",
+            "handle_bg": "rgba(78, 26, 107, 0.25)",
+            "backdrop_bg": "rgba(17, 12, 28, 0.38)",
+            "shadow": "0 4px 14px rgba(24, 16, 48, 0.07)",
+            "sheet_shadow": "0 -12px 36px rgba(24, 16, 48, 0.22)",
             "nav_shadow": "0 -4px 18px rgba(17, 24, 39, 0.10)",
         }
 
@@ -331,13 +345,16 @@ def aplicar_tema(modo: str):
         :root {{
             --bg: {cores['bg']};
             --surface: {cores['surface']};
+            --sheet-bg: {cores['sheet_bg']};
             --surface-soft: {cores['surface_soft']};
             --border: {cores['border']};
             --text: {cores['text']};
             --muted: {cores['muted']};
             --input-bg: {cores['input_bg']};
+            --header-grad: {cores['header_grad']};
             --purple: {cores['purple']};
             --purple-hover: {cores['purple_hover']};
+            --purple-glow: {cores['purple_glow']};
             --purple-soft-bg: {cores['purple_soft_bg']};
             --purple-soft-text: {cores['purple_soft_text']};
             --purple-soft-border: {cores['purple_soft_border']};
@@ -361,11 +378,26 @@ def aplicar_tema(modo: str):
             --sec-btn-bg: {cores['sec_btn_bg']};
             --sec-btn-text: {cores['sec_btn_text']};
             --sec-btn-border: {cores['sec_btn_border']};
+            --nav-bg: {cores['nav_bg']};
             --nav-active-line: {cores['nav_active_line']};
             --dot-bg: {cores['dot_bg']};
             --dot-border: {cores['dot_border']};
+            --handle-bg: {cores['handle_bg']};
+            --backdrop-bg: {cores['backdrop_bg']};
             --shadow: {cores['shadow']};
+            --sheet-shadow: {cores['sheet_shadow']};
             --nav-shadow: {cores['nav_shadow']};
+        }}
+
+        @keyframes cvSlideUp {{
+            from {{
+                opacity: 0;
+                transform: translate(-50%, 36px);
+            }}
+            to {{
+                opacity: 1;
+                transform: translate(-50%, 0);
+            }}
         }}
 
         .stApp, [data-testid="stAppViewContainer"] {{
@@ -373,13 +405,19 @@ def aplicar_tema(modo: str):
             color: var(--text) !important;
         }}
         [data-testid="stHeader"] {{
-            background-color: transparent !important;
-            height: 2.5rem !important;
+            display: none !important;
         }}
         .block-container {{
-            max-width: 860px !important;
-            padding-top: 3.2rem !important;
-            padding-bottom: 6.5rem !important;
+            max-width: 820px !important;
+            padding-top: 4.9rem !important;
+            padding-bottom: 6.8rem !important;
+        }}
+
+        /* Garante dropdowns e calendários sempre acima das abas subindo */
+        [data-baseweb="popover"],
+        [data-baseweb="menu"],
+        div[role="dialog"] {{
+            z-index: 100000 !important;
         }}
 
         h1, h2, h3, h4, h5, h6,
@@ -415,7 +453,7 @@ def aplicar_tema(modo: str):
         textarea {{
             background-color: var(--input-bg) !important;
             border-color: var(--border) !important;
-            border-radius: 10px !important;
+            border-radius: 11px !important;
             color: var(--text) !important;
         }}
         input, textarea, [data-baseweb="select"] span {{
@@ -445,17 +483,29 @@ def aplicar_tema(modo: str):
             display: none !important;
         }}
 
-        /* TOPO FIXO EM LINHA ÚNICA (MARCA + BOLINHA + SAIR) */
+        /* =====================================================
+           TOPO FIXO VIBRANTE (NÃO MEXE AO ROLAR A PÁGINA)
+           ===================================================== */
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) {{
+            position: fixed !important;
+            top: 0 !important;
+            left: 50% !important;
+            transform: translateX(-50%) !important;
+            width: 100% !important;
+            max-width: 820px !important;
+            z-index: 900 !important;
+            background: var(--header-grad) !important;
+            padding: 10px 14px !important;
+            border-radius: 0 0 18px 18px !important;
+            box-shadow: 0 6px 22px rgba(75, 21, 116, 0.42) !important;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.14) !important;
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
             align-items: center !important;
             justify-content: space-between !important;
             gap: 8px !important;
-            margin-bottom: 2px !important;
-            padding-bottom: 6px !important;
-            border-bottom: 1px solid var(--border) !important;
+            margin: 0 !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="stColumn"],
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="column"] {{
@@ -477,6 +527,21 @@ def aplicar_tema(modo: str):
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="column"]:nth-child(3) {{
             flex: 0 0 auto !important;
         }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="stColumn"]:nth-child(3) button,
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="column"]:nth-child(3) button {{
+            background: rgba(255, 255, 255, 0.14) !important;
+            border: 1px solid rgba(255, 255, 255, 0.30) !important;
+            color: #FFFFFF !important;
+            border-radius: 10px !important;
+            min-height: 34px !important;
+            padding: 4px 10px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="stColumn"]:nth-child(3) button p,
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="column"]:nth-child(3) button p {{
+            color: #FFFFFF !important;
+            font-size: 0.82rem !important;
+            font-weight: 700 !important;
+        }}
 
         div[data-testid="stHorizontalBlock"]:has(.cv-login-top-marker) {{
             display: flex !important;
@@ -494,25 +559,98 @@ def aplicar_tema(modo: str):
             flex: 0 0 38px !important;
         }}
 
-        /* BOLINHA TEMA CLARO (VAZIA) / ESCURO (PREENCHIDA) */
+        /* BOLINHA TEMA CLARO / ESCURO */
         div[data-testid="stElementContainer"]:has(.marker-theme-dot) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-theme-dot) + div.element-container button {{
-            width: 28px !important;
-            height: 28px !important;
-            min-width: 28px !important;
-            min-height: 28px !important;
+            width: 26px !important;
+            height: 26px !important;
+            min-width: 26px !important;
+            min-height: 26px !important;
             padding: 0 !important;
             margin: 0 auto !important;
             border-radius: 50% !important;
             background-color: var(--dot-bg) !important;
             border: 2.5px solid var(--dot-border) !important;
-            box-shadow: var(--shadow) !important;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-theme-dot) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-theme-dot) + div.element-container button p {{
             font-size: 1px !important;
             color: transparent !important;
             margin: 0 !important;
+        }}
+
+        /* =====================================================
+           ABA SUBINDO (BOTTOM SHEET DESLIZANTE)
+           ===================================================== */
+        .cv-sheet-backdrop {{
+            position: fixed;
+            inset: 0;
+            background: var(--backdrop-bg);
+            backdrop-filter: blur(3px);
+            -webkit-backdrop-filter: blur(3px);
+            z-index: 930;
+            pointer-events: none;
+        }}
+        .cv-sheet-handle {{
+            width: 44px;
+            height: 4px;
+            border-radius: 999px;
+            background: var(--handle-bg);
+            margin: 0 auto 10px auto;
+        }}
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.cv-sheet-marker):not(:has(div[data-testid="stVerticalBlockBorderWrapper"] .cv-sheet-marker)) {{
+            position: fixed !important;
+            bottom: 66px !important;
+            left: 50% !important;
+            transform: translateX(-50%) !important;
+            width: calc(100% - 14px) !important;
+            max-width: 780px !important;
+            max-height: 75vh !important;
+            overflow-y: auto !important;
+            -webkit-overflow-scrolling: touch !important;
+            z-index: 940 !important;
+            background-color: var(--sheet-bg) !important;
+            border: 1px solid var(--purple-soft-border) !important;
+            border-top: 2.5px solid var(--purple) !important;
+            border-radius: 22px 22px 16px 16px !important;
+            padding: 12px 16px 20px 16px !important;
+            box-shadow: var(--sheet-shadow) !important;
+            animation: cvSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-sheet-header-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+            padding-bottom: 8px !important;
+            margin-bottom: 8px !important;
+            border-bottom: 1px solid var(--border) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-sheet-header-marker) > div[data-testid="stColumn"]:nth-child(1),
+        div[data-testid="stHorizontalBlock"]:has(.cv-sheet-header-marker) > div[data-testid="column"]:nth-child(1) {{
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-sheet-header-marker) > div[data-testid="stColumn"]:nth-child(2),
+        div[data-testid="stHorizontalBlock"]:has(.cv-sheet-header-marker) > div[data-testid="column"]:nth-child(2) {{
+            flex: 0 0 40px !important;
+            min-width: 40px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-sheet-header-marker) button {{
+            min-height: 32px !important;
+            padding: 2px 6px !important;
+            border-radius: 10px !important;
+        }}
+        .cv-sheet-title {{
+            font-weight: 800;
+            font-size: 1.02rem;
+            color: var(--text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }}
 
         /* PÍLULAS DE FILTRO COMPACTAS EM 1 LINHA */
@@ -522,7 +660,7 @@ def aplicar_tema(modo: str):
             flex-wrap: nowrap !important;
             align-items: center !important;
             gap: 6px !important;
-            margin-bottom: 4px !important;
+            margin-bottom: 6px !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) > div[data-testid="stColumn"],
         div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) > div[data-testid="column"] {{
@@ -533,7 +671,11 @@ def aplicar_tema(modo: str):
         div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button {{
             border-radius: 999px !important;
             padding: 4px 6px !important;
-            min-height: 35px !important;
+            min-height: 36px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button[kind="primary"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button[data-testid="stBaseButton-primary"] {{
+            box-shadow: 0 0 14px var(--purple-glow) !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button p {{
             font-size: 0.78rem !important;
@@ -546,7 +688,7 @@ def aplicar_tema(modo: str):
             flex-wrap: nowrap !important;
             align-items: center !important;
             gap: 8px !important;
-            margin-bottom: 4px !important;
+            margin-bottom: 6px !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"],
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="column"] {{
@@ -578,16 +720,17 @@ def aplicar_tema(modo: str):
 
         div[data-testid="stElementContainer"]:has(.marker-lavender) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-lavender) + div.element-container button {{
-            background-color: var(--purple-soft-bg) !important;
+            background: var(--header-grad) !important;
             border: 1px solid var(--purple-soft-border) !important;
-            color: var(--purple-soft-text) !important;
-            border-radius: 11px !important;
+            color: #FFFFFF !important;
+            border-radius: 12px !important;
             font-weight: 700 !important;
             min-height: 40px !important;
+            box-shadow: 0 4px 14px var(--purple-glow) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-lavender) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-lavender) + div.element-container button p {{
-            color: var(--purple-soft-text) !important;
+            color: #FFFFFF !important;
         }}
 
         div[data-testid="stElementContainer"]:has(.marker-drawer) + div[data-testid="stElementContainer"] button,
@@ -612,8 +755,8 @@ def aplicar_tema(modo: str):
             background: var(--purple-soft-bg);
             border: 1px solid var(--purple-soft-border);
             border-radius: 12px;
-            padding: 8px 14px;
-            margin: 4px 0 8px 0;
+            padding: 9px 14px;
+            margin: 4px 0 9px 0;
             color: var(--purple-soft-text);
             font-size: 0.87rem;
             font-weight: 700;
@@ -639,11 +782,11 @@ def aplicar_tema(modo: str):
         .cv-logo-title-wrap {{
             display: inline-flex;
             align-items: center;
-            gap: 7px;
+            gap: 8px;
         }}
         .cv-logo-title {{
-            width: 24px;
-            height: 24px;
+            width: 26px;
+            height: 26px;
             border-radius: 50%;
             object-fit: contain;
             background: #FFFFFF;
@@ -672,9 +815,9 @@ def aplicar_tema(modo: str):
             left: 50% !important;
             transform: translateX(-50%) !important;
             width: 100% !important;
-            max-width: 780px !important;
-            z-index: 9999 !important;
-            background-color: var(--surface) !important;
+            max-width: 820px !important;
+            z-index: 950 !important;
+            background-color: var(--nav-bg) !important;
             border-top: 1px solid var(--border) !important;
             border-left: 1px solid var(--border) !important;
             border-right: 1px solid var(--border) !important;
@@ -726,6 +869,7 @@ def aplicar_tema(modo: str):
             border: none !important;
             border-top: 3px solid var(--nav-active-line) !important;
             color: var(--purple-soft-text) !important;
+            box-shadow: none !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-bottom-nav-marker) button[kind="primary"] p,
         div[data-testid="stHorizontalBlock"]:has(.cv-bottom-nav-marker) button[data-testid="stBaseButton-primary"] p {{
@@ -744,20 +888,31 @@ def aplicar_tema(modo: str):
 
         @media (max-width: 640px) {{
             .block-container {{
-                padding-top: 2.8rem !important;
+                padding-top: 4.5rem !important;
                 padding-left: 0.75rem !important;
                 padding-right: 0.75rem !important;
-                padding-bottom: 6.5rem !important;
+                padding-bottom: 6.8rem !important;
             }}
             .brand-bar {{
                 font-size: 1.04rem !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) {{
+                max-width: 100% !important;
+                border-radius: 0 0 16px 16px !important;
+                padding: 9px 12px !important;
+            }}
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.cv-sheet-marker):not(:has(div[data-testid="stVerticalBlockBorderWrapper"] .cv-sheet-marker)) {{
+                width: calc(100% - 8px) !important;
+                max-height: 76vh !important;
+                bottom: 62px !important;
+                padding: 10px 12px 18px 12px !important;
             }}
             div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) {{
                 gap: 4px !important;
             }}
             div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button {{
                 padding: 3px 3px !important;
-                min-height: 33px !important;
+                min-height: 34px !important;
             }}
             div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button p {{
                 font-size: 0.69rem !important;
@@ -788,7 +943,7 @@ def aplicar_tema(modo: str):
         .cv-card {{
             background: var(--surface);
             border: 1px solid var(--border);
-            border-radius: 15px;
+            border-radius: 16px;
             padding: 14px 16px;
             margin-bottom: 6px;
             box-shadow: var(--shadow);
@@ -797,7 +952,7 @@ def aplicar_tema(modo: str):
             background: var(--surface);
             border: 1px solid var(--purple-soft-border);
             border-left: 5px solid var(--purple);
-            border-radius: 15px;
+            border-radius: 16px;
             padding: 14px 16px;
             margin-bottom: 6px;
             box-shadow: var(--shadow);
@@ -806,7 +961,7 @@ def aplicar_tema(modo: str):
             background: var(--surface);
             border: 1.5px solid var(--green);
             border-left: 6px solid var(--green);
-            border-radius: 15px;
+            border-radius: 16px;
             padding: 14px 16px;
             margin-bottom: 6px;
             box-shadow: var(--shadow);
@@ -815,7 +970,7 @@ def aplicar_tema(modo: str):
             background: var(--late-card-bg);
             border: 1.5px solid var(--late-card-border);
             border-left: 6px solid var(--red);
-            border-radius: 15px;
+            border-radius: 16px;
             padding: 14px 16px;
             margin-bottom: 6px;
             box-shadow: var(--shadow);
@@ -906,7 +1061,7 @@ def aplicar_tema(modo: str):
             background: var(--green-card-bg);
             border: 1px solid var(--green-card-border);
             border-left: 5px solid var(--green);
-            border-radius: 15px;
+            border-radius: 16px;
             padding: 14px 16px;
             margin-bottom: 6px;
         }}
@@ -932,17 +1087,17 @@ def aplicar_tema(modo: str):
             align-items: center;
             justify-content: center;
             gap: 6px;
-            background-color: #25D366;
+            background-color: #16B364;
             color: #FFFFFF !important;
             text-decoration: none !important;
             font-weight: 700;
             font-size: 0.85rem;
-            padding: 8px 10px;
-            border-radius: 10px;
+            padding: 9px 10px;
+            border-radius: 11px;
             white-space: nowrap;
         }}
         .wa-btn-wide:hover {{
-            background-color: #1EBE5D;
+            background-color: #129352;
             color: #FFFFFF !important;
         }}
         .maps-btn-wide {{
@@ -956,8 +1111,8 @@ def aplicar_tema(modo: str):
             text-decoration: none !important;
             font-weight: 700;
             font-size: 0.85rem;
-            padding: 8px 10px;
-            border-radius: 10px;
+            padding: 9px 10px;
+            border-radius: 11px;
             white-space: nowrap;
         }}
         .maps-btn-wide:hover {{
@@ -969,7 +1124,7 @@ def aplicar_tema(modo: str):
             align-items: center;
             justify-content: center;
             gap: 4px;
-            background-color: #25D366;
+            background-color: #16B364;
             color: #FFFFFF !important;
             text-decoration: none !important;
             font-weight: 700;
@@ -979,16 +1134,17 @@ def aplicar_tema(modo: str):
             white-space: nowrap;
         }}
         .wa-btn:hover {{
-            background-color: #1EBE5D;
+            background-color: #129352;
             color: #FFFFFF !important;
         }}
         .cv-hero-purple {{
-            background: linear-gradient(135deg, #3D1259 0%, #561D7A 55%, #6E2899 100%);
+            background: linear-gradient(135deg, #4B1574 0%, #6D229E 52%, #8629D6 100%);
             color: #FFFFFF;
             border-radius: 18px;
             padding: 18px 20px;
             margin: 10px 0 14px 0;
-            box-shadow: 0 8px 22px rgba(78, 26, 107, 0.30);
+            box-shadow: 0 10px 26px rgba(109, 34, 158, 0.38);
+            border: 1px solid rgba(255, 255, 255, 0.14);
         }}
         .cv-hero-label {{
             font-size: 0.90rem;
@@ -996,7 +1152,7 @@ def aplicar_tema(modo: str):
             margin-bottom: 2px;
         }}
         .cv-hero-value {{
-            font-size: 2.1rem;
+            font-size: 2.15rem;
             font-weight: 800;
             letter-spacing: -0.5px;
             color: #FFFFFF;
@@ -1013,8 +1169,9 @@ def aplicar_tema(modo: str):
             gap: 8px;
         }}
         .cv-pill-light {{
-            background: #F3E8FF;
-            color: #4E1A6B;
+            background: rgba(243, 232, 255, 0.22);
+            border: 1px solid rgba(255, 255, 255, 0.28);
+            color: #FFFFFF;
             font-weight: 700;
             font-size: 0.8rem;
             padding: 4px 12px;
@@ -1022,7 +1179,7 @@ def aplicar_tema(modo: str):
             display: inline-block;
         }}
         .cv-pill-green {{
-            background: #28B85B;
+            background: #16B364;
             color: #FFFFFF;
             font-weight: 700;
             font-size: 0.8rem;
@@ -1066,16 +1223,6 @@ def aplicar_tema(modo: str):
             border-radius: 999px;
             display: inline-block;
         }}
-        .cv-banner-import {{
-            background: var(--purple-soft-bg);
-            color: var(--purple-soft-text);
-            border: 1px solid var(--purple-soft-border);
-            border-radius: 10px;
-            padding: 8px 12px;
-            font-weight: 700;
-            font-size: 0.88rem;
-            margin-bottom: 8px;
-        }}
         .cv-month-bar {{
             text-align: center;
             font-weight: 700;
@@ -1094,14 +1241,14 @@ def aplicar_tema(modo: str):
         .login-icon {{
             width: 68px;
             height: 68px;
-            background: var(--purple-soft-bg);
-            border: 2px solid var(--purple-soft-border);
+            background: var(--header-grad);
             border-radius: 18px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             font-size: 32px;
             margin-bottom: 10px;
+            box-shadow: 0 8px 20px var(--purple-glow);
         }}
         .login-title {{
             color: var(--purple-soft-text) !important;
@@ -1164,8 +1311,9 @@ def aplicar_tema(modo: str):
             background-color: var(--red) !important;
             border: 1px solid var(--red) !important;
             color: #FFFFFF !important;
-            border-radius: 11px !important;
-            font-weight: 700 !important;
+            border-radius: 12px !important;
+            font-weight: 800 !important;
+            box-shadow: 0 4px 16px rgba(225, 29, 72, 0.35) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-red) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-red) + div.element-container button p {{
@@ -1196,10 +1344,11 @@ def aplicar_tema(modo: str):
         .brand-bar {{
             font-weight: 800;
             font-size: 1.18rem;
-            color: var(--purple-soft-text);
+            color: #FFFFFF !important;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+            letter-spacing: -0.2px;
         }}
         .cv-card-sep {{
             height: 8px;
@@ -1507,6 +1656,18 @@ def html_empresa_inline(emp_nome: str, mapa_empresas: dict) -> str:
     return f'🏢 {esc(emp_nome)}'
 
 
+def render_sheet_header(titulo: str, key_fechar: str, on_close):
+    """Cabeçalho padrão das abas subindo (bottom sheet) com alça e botão ✕."""
+    render_html('<div class="cv-sheet-handle cv-sheet-marker"></div>')
+    sh1, sh2 = st.columns([5.2, 0.8])
+    with sh1:
+        render_html(f'<div class="cv-sheet-title cv-sheet-header-marker">{esc(titulo)}</div>')
+    with sh2:
+        if st.button("✕", key=key_fechar, use_container_width=True):
+            on_close()
+            st.rerun()
+
+
 def base64_para_bytes(b64_str: str) -> bytes:
     return base64.b64decode(b64_str)
 
@@ -1554,7 +1715,7 @@ def _resolver_cep_viacep(texto: str) -> str:
     try:
         req = urllib.request.Request(
             f"https://viacep.com.br/ws/{cep}/json/",
-            headers={"User-Agent": "ControleDeVistoriasAD/4.2"},
+            headers={"User-Agent": "ControleDeVistoriasAD/4.3"},
         )
         with urllib.request.urlopen(req, timeout=1.8) as resp:
             d = json.loads(resp.read().decode("utf-8"))
@@ -1571,7 +1732,7 @@ def _buscar_photon(query: str, bias_coord=None):
         params["lat"] = f"{bias_coord[0]:.5f}"
         params["lon"] = f"{bias_coord[1]:.5f}"
     url = f"https://photon.komoot.io/api/?{urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/4.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/4.3"})
     try:
         with urllib.request.urlopen(req, timeout=1.8) as resp:
             dados = json.loads(resp.read().decode("utf-8"))
@@ -1588,7 +1749,7 @@ def _buscar_nominatim(query: str):
     params = urlencode({"q": query, "format": "json", "limit": 1, "countrycodes": "br"})
     url = f"https://nominatim.openstreetmap.org/search?{params}"
     req = urllib.request.Request(
-        url, headers={"User-Agent": "ControleDeVistoriasAD/4.2 (adrastreamentos@gmail.com)"}
+        url, headers={"User-Agent": "ControleDeVistoriasAD/4.3 (adrastreamentos@gmail.com)"}
     )
     try:
         with urllib.request.urlopen(req, timeout=2.0) as resp:
@@ -1665,7 +1826,7 @@ def calcular_distancia_rota(origem_end: str, destino_end: str, c_orig_pre=None):
     lat1, lon1 = c_orig
     lat2, lon2 = c_dest
     url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=false"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/4.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/4.3"})
     try:
         with urllib.request.urlopen(req, timeout=1.8) as resp:
             dados = json.loads(resp.read().decode("utf-8"))
@@ -1816,7 +1977,7 @@ def verificar_conflito_horario(data_iso: str, hora_hhmm: str, ignorar_id=None):
 
 # ===== FIM DA PARTE 1 — COLE A PARTE 2 LOGO ABAIXO =====
 # =========================================================
-# FORMULÁRIO DE ORDEM DE SERVIÇO (INLINE EMBAIXO DO CARD)
+# FORMULÁRIO DE ORDEM DE SERVIÇO (ABA SUBINDO / BOTTOM SHEET)
 # =========================================================
 def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefixo: str, ag: dict = None):
     hoje = hoje_br()
@@ -1843,12 +2004,19 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
             "tipo_padrao": ag.get("tipo_servico") or tipos_ag[0],
         }
 
+    titulo_sheet = (
+        f"📋 Ordem de Serviço • {imp['veiculo']} ({imp['placa']})"
+        if imp
+        else "➕ Nova Ordem de Serviço (Avulsa)"
+    )
+
+    def _fechar_os():
+        st.session_state.os_card_aberto_id = None
+        st.session_state.mostrar_nova_os = False
+
+    render_html('<div class="cv-sheet-backdrop"></div>')
     with st.container(border=True):
-        render_html(
-            '<div class="cv-banner-import">📋 Ordem de Serviço — Dados do Atendimento</div>'
-            if imp
-            else '<div class="cv-banner-import">➕ Nova Ordem de Serviço (Avulsa)</div>'
-        )
+        render_sheet_header(titulo_sheet, f"close_os_{chave_prefixo}_{ver}", _fechar_os)
 
         emp_padrao = imp["empresa_nome"] if imp else (nomes_empresas[0] if nomes_empresas else "")
         if nomes_empresas:
@@ -1883,6 +2051,32 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
             index=idx_tipo,
             key=f"os_cat_{chave_prefixo}_{ver}_{empresa_sel}_{categoria_emp}",
         )
+
+        st.markdown("**Foto do Veículo**")
+        modo_foto = st.radio(
+            "Origem da foto",
+            ["Galeria / Arquivo", "Câmera"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key=f"os_modo_foto_{chave_prefixo}_{ver}",
+        )
+        foto_arquivo = (
+            st.file_uploader(
+                "Anexar foto do veículo",
+                type=["jpg", "jpeg", "png", "webp"],
+                label_visibility="collapsed",
+                key=f"os_upload_{chave_prefixo}_{ver}",
+            )
+            if modo_foto == "Galeria / Arquivo"
+            else st.camera_input("Capturar foto do veículo", key=f"os_cam_{chave_prefixo}_{ver}")
+        )
+
+        if foto_arquivo is not None:
+            p1, p2 = st.columns([1, 2])
+            with p1:
+                st.image(foto_arquivo, width=140)
+            with p2:
+                render_html('<span class="cv-badge-purple">✔ 1 foto anexada</span>')
 
         cliente_val = st.text_input(
             "Cliente / Segurado (opcional)",
@@ -1951,32 +2145,6 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
                     st.session_state.modalidade_os_map[mod_key] = "Renovação"
                     st.rerun()
 
-        st.markdown("**Foto do Veículo**")
-        modo_foto = st.radio(
-            "Origem da foto",
-            ["Galeria / Arquivo", "Câmera"],
-            horizontal=True,
-            label_visibility="collapsed",
-            key=f"os_modo_foto_{chave_prefixo}_{ver}",
-        )
-        foto_arquivo = (
-            st.file_uploader(
-                "Anexar foto do veículo",
-                type=["jpg", "jpeg", "png", "webp"],
-                label_visibility="collapsed",
-                key=f"os_upload_{chave_prefixo}_{ver}",
-            )
-            if modo_foto == "Galeria / Arquivo"
-            else st.camera_input("Capturar foto do veículo", key=f"os_cam_{chave_prefixo}_{ver}")
-        )
-
-        if foto_arquivo is not None:
-            p1, p2 = st.columns([1, 2])
-            with p1:
-                st.image(foto_arquivo, width=140)
-            with p2:
-                render_html('<span class="cv-badge-purple">✔ 1 foto anexada</span>')
-
         render_html('<span class="marker-red marker-hidden"></span>')
         if st.button("✔ Concluir Ordem de Serviço", key=f"btn_concluir_os_{chave_prefixo}_{ver}", use_container_width=True):
             if not empresa_sel.strip() or not veiculo_val.strip() or not placa_val.strip():
@@ -2029,7 +2197,7 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
 
 
 # =========================================================
-# PAINEL FIXO DE EDITAR / REAGENDAR / FRUSTRADA
+# PAINEL DE EDITAR / REAGENDAR / FRUSTRADA (ABA SUBINDO)
 # =========================================================
 def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empresas: list, prefixo: str):
     ver = st.session_state.form_ag_ver
@@ -2041,7 +2209,17 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
     if modo_atual not in ("Corrigir", "Reagendar", "Frustrada"):
         modo_atual = "Corrigir"
 
+    def _fechar_edit():
+        st.session_state.ag_edit_aberto_id = None
+
+    render_html('<div class="cv-sheet-backdrop"></div>')
     with st.container(border=True):
+        render_sheet_header(
+            f"⚙️ {ag.get('veiculo', '')} ({ag.get('placa', '')})",
+            f"{prefixo}_close_edit_{ag['id']}_{ver}",
+            _fechar_edit,
+        )
+
         m1, m2, m3 = st.columns(3)
         for idx, (col, chave_m, rotulo_m) in enumerate(
             [(m1, "Corrigir", "✏️ Corrigir"), (m2, "Reagendar", "🔄 Reagendar"), (m3, "Frustrada", "❌ Frustrada")]
@@ -2336,21 +2514,22 @@ def render_card_agendamento(
                         supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", ag["id"]).execute()
                         limpar_cache_agendamentos()
                         limpar_cache_vistorias()
-                        st.session_state.os_card_aberto_id = None
-                        st.session_state.ag_edit_aberto_id = None
+                        fechar_paineis_abertos()
                         st.session_state.aviso_sucesso = f"Atendimento de {emp_nome} ({tipo_serv_ag or 'Rastreamento'}) concluído!"
                         st.rerun()
                     except Exception as e:
                         st.error(f"Erro ao concluir: {e}")
             with bc2:
                 if st.button("▲ Fechar OS" if os_aberta_neste_card else "📋 Abrir OS (com foto)", key=f"{card_uid}_iniciar", type="secondary" if os_aberta_neste_card else "primary", use_container_width=True):
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.os_card_aberto_id = None if os_aberta_neste_card else card_uid
+                    fechar_paineis_abertos()
+                    if not os_aberta_neste_card:
+                        st.session_state.os_card_aberto_id = card_uid
                     st.rerun()
         else:
             if st.button("▲ Fechar Ordem de Serviço" if os_aberta_neste_card else "📋 Abrir Ordem de Serviço →", key=f"{card_uid}_iniciar", type="secondary" if os_aberta_neste_card else "primary", use_container_width=True):
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.os_card_aberto_id = None if os_aberta_neste_card else card_uid
+                fechar_paineis_abertos()
+                if not os_aberta_neste_card:
+                    st.session_state.os_card_aberto_id = card_uid
                 st.rerun()
 
         if os_aberta_neste_card:
@@ -2359,10 +2538,8 @@ def render_card_agendamento(
         lbl_edit_btn = "▲ Fechar Editar / Reagendar" if edit_aberto_neste_card else ("🔄 Reagendar / Editar ▾" if alerta_vermelho else "⚙️ Editar / Reagendar ▾")
         render_html('<span class="marker-drawer marker-hidden"></span>')
         if st.button(lbl_edit_btn, key=f"{card_uid}_toggle_edit", use_container_width=True):
-            if edit_aberto_neste_card:
-                st.session_state.ag_edit_aberto_id = None
-            else:
-                st.session_state.os_card_aberto_id = None
+            fechar_paineis_abertos()
+            if not edit_aberto_neste_card:
                 st.session_state.ag_edit_aberto_id = card_uid
                 st.session_state.ag_edit_modo = "Reagendar" if alerta_vermelho else "Corrigir"
             st.rerun()
@@ -2457,8 +2634,7 @@ def render_editor_os(vistoria: dict, mapa_empresas: dict, nomes_empresas: list, 
                 supabase.table("vistorias").delete().eq("id", vistoria["id"]).execute()
                 limpar_cache_vistorias()
                 st.session_state.pdfs_prontos.pop(vistoria["id"], None)
-                st.session_state.os_concl_aberto_id = None
-                st.session_state.pdf_card_aberto_id = None
+                fechar_paineis_abertos()
                 st.session_state.fin_edit_ver += 1
                 st.session_state.aviso_sucesso = f"OS #{vistoria['id']} excluída com sucesso!"
                 st.rerun()
@@ -2737,13 +2913,12 @@ def tela_perfil():
 
 
 # =========================================================
-# TELA 2: AGENDA
+# TELA 2: AGENDA (COM NOVO AGENDAMENTO EM ABA SUBINDO)
 # =========================================================
 def _ao_mudar_calendario_agenda():
     st.session_state.agenda_filtro = "Data"
     st.session_state.agenda_data_busca = st.session_state.cal_pesquisa_agenda
-    st.session_state.os_card_aberto_id = None
-    st.session_state.ag_edit_aberto_id = None
+    fechar_paineis_abertos()
 
 
 def tela_agenda():
@@ -2780,8 +2955,7 @@ def tela_agenda():
             if st.button(label_f, key=f"flt_{chave_f}", type="primary" if st.session_state.agenda_filtro == chave_f else "secondary", use_container_width=True):
                 st.session_state.agenda_filtro = chave_f
                 st.session_state.agenda_data_busca = None
-                st.session_state.os_card_aberto_id = None
-                st.session_state.ag_edit_aberto_id = None
+                fechar_paineis_abertos()
                 if chave_f == "Hoje":
                     st.session_state.pending_cal_data = hoje
                 elif chave_f == "Amanhã":
@@ -2794,7 +2968,9 @@ def tela_agenda():
         if not st.session_state.mostrar_novo_ag:
             render_html('<span class="marker-lavender marker-hidden"></span>')
         if st.button("▲ Fechar Novo Agendamento" if st.session_state.mostrar_novo_ag else "+ Novo Agendamento", key="btn_toggle_novo_ag", type="primary" if st.session_state.mostrar_novo_ag else "secondary", use_container_width=True):
-            st.session_state.mostrar_novo_ag = not st.session_state.mostrar_novo_ag
+            estava_aberto = st.session_state.mostrar_novo_ag
+            fechar_paineis_abertos()
+            st.session_state.mostrar_novo_ag = not estava_aberto
             st.rerun()
     with u2:
         st.date_input("Pesquisar data", format="DD/MM/YYYY", key="cal_pesquisa_agenda", on_change=_ao_mudar_calendario_agenda, label_visibility="collapsed")
@@ -2807,8 +2983,13 @@ def tela_agenda():
         else:
             data_default_novo = hoje
 
+        def _fechar_novo_ag():
+            st.session_state.mostrar_novo_ag = False
+
+        render_html('<div class="cv-sheet-backdrop"></div>')
         with st.container(border=True):
-            st.markdown("**📅 Novo Agendamento**")
+            render_sheet_header("📅 Novo Agendamento", f"close_novo_ag_{ver}", _fechar_novo_ag)
+
             if nomes_empresas:
                 empresa_sel = st.selectbox("Empresa", nomes_empresas, key=f"ag_emp_{ver}")
                 emp_obj = mapa_empresas.get(empresa_sel, {})
@@ -3059,9 +3240,7 @@ def tela_ordem_servico():
                 render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
             if st.button(rotulo_sub, key=f"sub_os_{chave_sub}", type="primary" if st.session_state.os_subaba == chave_sub else "secondary", use_container_width=True):
                 st.session_state.os_subaba = chave_sub
-                st.session_state.os_card_aberto_id = None
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.os_concl_aberto_id = None
+                fechar_paineis_abertos()
                 st.rerun()
 
     if st.session_state.os_subaba == "OS do Dia":
@@ -3116,7 +3295,9 @@ def tela_ordem_servico():
     if not st.session_state.mostrar_nova_os:
         render_html('<span class="marker-lavender marker-hidden"></span>')
     if st.button("▲ Fechar Nova Ordem de Serviço" if st.session_state.mostrar_nova_os else "+ Nova Ordem de Serviço (Avulsa)", key="btn_toggle_nova_os", type="primary" if st.session_state.mostrar_nova_os else "secondary", use_container_width=True):
-        st.session_state.mostrar_nova_os = not st.session_state.mostrar_nova_os
+        estava_aberta = st.session_state.mostrar_nova_os
+        fechar_paineis_abertos()
+        st.session_state.mostrar_nova_os = not estava_aberta
         st.rerun()
 
     if st.session_state.mostrar_nova_os:
@@ -3159,11 +3340,18 @@ def _render_card_os_concluida(v: dict, mapa_empresas: dict, nomes_empresas: list
 
     render_html('<span class="marker-drawer marker-hidden"></span>')
     if st.button("▲ Fechar detalhes" if aberto else "📷 Ver foto / Editar ▾", key=f"btn_open_{uid}", use_container_width=True):
-        st.session_state.os_concl_aberto_id = None if aberto else uid
+        fechar_paineis_abertos()
+        if not aberto:
+            st.session_state.os_concl_aberto_id = uid
         st.rerun()
 
     if aberto:
+        def _fechar_det_os():
+            st.session_state.os_concl_aberto_id = None
+
+        render_html('<div class="cv-sheet-backdrop"></div>')
         with st.container(border=True):
+            render_sheet_header(f"📋 OS #{v['id']} • {v['veiculo']} ({v['placa']})", f"close_det_{uid}", _fechar_det_os)
             if v.get("cliente_nome"):
                 st.write(f"**Cliente:** {v['cliente_nome']}")
             if uid in st.session_state.fotos_abertas:
@@ -3173,14 +3361,14 @@ def _render_card_os_concluida(v: dict, mapa_empresas: dict, nomes_empresas: list
                 else:
                     st.caption("Sem foto anexada nesta OS.")
             else:
-                if st.button("📷 Ver foto anexada", key=f"ver_foto_{uid}"):
+                if st.button("📷 Ver foto anexada", key=f"ver_foto_{uid}", use_container_width=True):
                     st.session_state.fotos_abertas.add(uid)
                     st.rerun()
             render_editor_os(v, mapa_empresas, nomes_empresas, prefixo_key=prefixo)
 
 
 # =========================================================
-# TELA 4: EMPRESAS PARCEIRAS (COM UPLOAD DE LOGO / SÍMBOLO)
+# TELA 4: EMPRESAS PARCEIRAS (LOGOS + ABA SUBINDO)
 # =========================================================
 def tela_empresas():
     mostrar_aviso_pendente()
@@ -3190,7 +3378,7 @@ def tela_empresas():
     render_html(f'<div class="cv-day-summary-slim">🤝 Empresas Parceiras • {len(empresas)} cadastrada(s)</div>')
 
     if not empresas:
-        st.info("Nenhuma empresa cadastrada ainda. Adicione a primeira abaixo.")
+        st.info("Nenhuma empresa cadastrada ainda. Toque em '+ Adicionar Nova Empresa' abaixo.")
     else:
         for emp in empresas:
             wa_url = link_whatsapp(emp.get("whatsapp", ""))
@@ -3223,11 +3411,19 @@ def tela_empresas():
 
             render_html('<span class="marker-drawer marker-hidden"></span>')
             if st.button("▲ Fechar edição" if aberto else "⚙️ Editar / Excluir ▾", key=f"toggle_emp_edit_{emp['id']}", use_container_width=True):
-                st.session_state.emp_edit_aberto_id = None if aberto else emp["id"]
+                fechar_paineis_abertos()
+                if not aberto:
+                    st.session_state.emp_edit_aberto_id = emp["id"]
                 st.rerun()
 
             if aberto:
+                def _fechar_emp_edit():
+                    st.session_state.emp_edit_aberto_id = None
+
+                render_html('<div class="cv-sheet-backdrop"></div>')
                 with st.container(border=True):
+                    render_sheet_header(f"⚙️ Editar • {emp['nome']}", f"close_emp_edit_{emp['id']}_{ver}", _fechar_emp_edit)
+
                     e_nome = st.text_input("Nome da Empresa", value=emp["nome"], key=f"ee_nome_{emp['id']}_{ver}")
                     e_cat = st.radio("Serviço que a empresa presta", CATEGORIAS_EMPRESA, index=CATEGORIAS_EMPRESA.index(cat_emp) if cat_emp in CATEGORIAS_EMPRESA else 0, horizontal=True, key=f"ee_cat_{emp['id']}_{ver}")
                     e_opcoes = opcoes_por_categoria(e_cat)
@@ -3315,16 +3511,22 @@ def tela_empresas():
 
             render_html('<div class="cv-card-sep"></div>')
 
-    abrir_novo_emp = st.session_state.mostrar_nova_emp or (not empresas)
+    abrir_novo_emp = st.session_state.mostrar_nova_emp
     if not abrir_novo_emp:
         render_html('<span class="marker-lavender marker-hidden"></span>')
     if st.button("▲ Fechar Nova Empresa" if abrir_novo_emp else "+ Adicionar Nova Empresa", key="btn_toggle_nova_emp", type="primary" if abrir_novo_emp else "secondary", use_container_width=True):
+        fechar_paineis_abertos()
         st.session_state.mostrar_nova_emp = not abrir_novo_emp
         st.rerun()
 
     if abrir_novo_emp:
+        def _fechar_nova_emp():
+            st.session_state.mostrar_nova_emp = False
+
+        render_html('<div class="cv-sheet-backdrop"></div>')
         with st.container(border=True):
-            st.markdown("**🤝 Nova Empresa Parceira**")
+            render_sheet_header("🤝 Nova Empresa Parceira", f"close_nova_emp_{ver}", _fechar_nova_emp)
+
             nome = st.text_input("Nome da Empresa", key=f"emp_nome_{ver}")
             categoria_sel = st.radio("Serviço que a empresa presta", CATEGORIAS_EMPRESA, horizontal=True, key=f"emp_cat_{ver}")
             if categoria_sel == "Rastreamento":
@@ -3392,7 +3594,7 @@ def tela_empresas():
 
 
 # =========================================================
-# TELA 5: FINANCEIRO (COM LOGOS DAS EMPRESAS)
+# TELA 5: FINANCEIRO (LOGOS + GERENCIAMENTO EM ABA SUBINDO)
 # =========================================================
 def tela_financeiro():
     mostrar_aviso_pendente()
@@ -3494,11 +3696,18 @@ def tela_financeiro():
 
             render_html('<span class="marker-drawer marker-hidden"></span>')
             if st.button("▲ Fechar edição de OS" if aberto_p else f"⚙️ Editar / Excluir OS ({qtd}) ▾", key=f"toggle_{uid_pend}", use_container_width=True):
-                st.session_state.fin_edit_aberto_id = None if aberto_p else uid_pend
+                fechar_paineis_abertos()
+                if not aberto_p:
+                    st.session_state.fin_edit_aberto_id = uid_pend
                 st.rerun()
 
             if aberto_p:
+                def _fechar_fin_p():
+                    st.session_state.fin_edit_aberto_id = None
+
+                render_html('<div class="cv-sheet-backdrop"></div>')
                 with st.container(border=True):
+                    render_sheet_header(f"⚙️ {emp_nome} • {qtd} OS Pendente(s)", f"close_{uid_pend}", _fechar_fin_p)
                     for os_item in lista_os:
                         render_editor_os(os_item, mapa_empresas, nomes_empresas, prefixo_key="fin_pend")
 
@@ -3539,11 +3748,18 @@ def tela_financeiro():
 
             render_html('<span class="marker-drawer marker-hidden"></span>')
             if st.button("▲ Fechar gerenciamento" if aberto_r else "⚙️ Gerenciar / Desfazer baixa ▾", key=f"toggle_{uid_rec}", use_container_width=True):
-                st.session_state.fin_edit_aberto_id = None if aberto_r else uid_rec
+                fechar_paineis_abertos()
+                if not aberto_r:
+                    st.session_state.fin_edit_aberto_id = uid_rec
                 st.rerun()
 
             if aberto_r:
+                def _fechar_fin_r():
+                    st.session_state.fin_edit_aberto_id = None
+
+                render_html('<div class="cv-sheet-backdrop"></div>')
                 with st.container(border=True):
+                    render_sheet_header(f"⚙️ {emp_nome} • Recebidos", f"close_{uid_rec}", _fechar_fin_r)
                     render_html('<span class="marker-red marker-hidden"></span>')
                     if st.button(f"↩️ Desfazer baixa de {emp_nome}", key=f"estornar_{uid_rec}", use_container_width=True):
                         supabase.table("vistorias").update({"status_pagamento": "Pendente", "data_recebimento": None}).in_("id", [x["id"] for x in lista_os]).execute()
@@ -3563,7 +3779,7 @@ def tela_financeiro():
 
 
 # =========================================================
-# TELA 6: PDF (COM BUSCA INTELIGENTE + LOGOS + OFERTA)
+# TELA 6: PDF (BUSCA INTELIGENTE + LOGOS + ABA SUBINDO)
 # =========================================================
 def tela_pdf():
     mostrar_aviso_pendente()
@@ -3646,11 +3862,18 @@ def tela_pdf():
 
         render_html('<span class="marker-drawer marker-hidden"></span>')
         if st.button("▲ Fechar detalhes" if aberto else "📄 Ver foto / PDF / Editar ▾", key=f"toggle_pdf_card_{v['id']}", use_container_width=True):
-            st.session_state.pdf_card_aberto_id = None if aberto else v["id"]
+            fechar_paineis_abertos()
+            if not aberto:
+                st.session_state.pdf_card_aberto_id = v["id"]
             st.rerun()
 
         if aberto:
+            def _fechar_pdf_det():
+                st.session_state.pdf_card_aberto_id = None
+
+            render_html('<div class="cv-sheet-backdrop"></div>')
             with st.container(border=True):
+                render_sheet_header(f"📄 OS #{v['id']} • {v['veiculo']} ({v['placa']})", f"close_pdf_card_{v['id']}", _fechar_pdf_det)
                 if v.get("cliente_nome"):
                     st.write(f"**Cliente:** {v['cliente_nome']}")
 
@@ -3685,7 +3908,7 @@ def tela_pdf():
 
 
 # =========================================================
-# BARRA SUPERIOR E BARRA INFERIOR FIXA
+# BARRA SUPERIOR FIXA E BARRA INFERIOR FIXA
 # =========================================================
 def render_barra_inferior():
     abas = [
