@@ -2,3 +2,8 @@ streamlit
 supabase
 pillow
 fpdf2
+google-api-python-client
+google-auth
+google-auth-httplib2
+pandas
+pytz
