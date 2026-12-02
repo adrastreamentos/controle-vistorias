@@ -229,6 +229,7 @@ DEFAULTS_SESSAO = {
     "fin_edit_ver": 0,
     "aviso_sucesso": None,
     "aviso_alerta": None,
+    "aviso_wa_acao": None,
     "fotos_abertas": set(),
     "pdfs_prontos": {},
     "gcal_ultima_sync": 0.0,
@@ -1421,6 +1422,50 @@ def eh_servico_vistoria(reg: dict, mapa_empresas: dict) -> bool:
     return True
 
 
+def mensagem_reagendamento_whatsapp(
+    nome_cli: str,
+    categoria_emp: str,
+    tipo_serv_ag: str,
+    veiculo: str,
+    placa: str,
+    data_iso: str,
+    hora_hhmm: str,
+) -> str:
+    nome_limpo = str(nome_cli or "").strip()
+    saudacao = f"Olá {nome_limpo}, tudo bem?" if nome_limpo else "Olá, tudo bem?"
+    desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
+    veic_txt = str(veiculo or "seu veículo").strip()
+    placa_txt = str(placa or "").strip().upper()
+    parte_placa = f" (Placa {placa_txt})" if placa_txt else ""
+    return (
+        f"{saudacao} Verifiquei aqui que o seu atendimento {desc_servico} do veículo "
+        f"{veic_txt}{parte_placa} foi reagendado para o dia {fmt_data_br(data_iso)} às {hora_hhmm}.\n\n"
+        "Está tudo certo, podemos confirmar?"
+    )
+
+
+def mensagem_cancelamento_whatsapp(
+    nome_cli: str,
+    categoria_emp: str,
+    tipo_serv_ag: str,
+    veiculo: str,
+    placa: str,
+    data_iso: str,
+    hora_hhmm: str,
+) -> str:
+    nome_limpo = str(nome_cli or "").strip()
+    saudacao = f"Olá {nome_limpo}, tudo bem?" if nome_limpo else "Olá, tudo bem?"
+    desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
+    veic_txt = str(veiculo or "seu veículo").strip()
+    placa_txt = str(placa or "").strip().upper()
+    parte_placa = f" (Placa {placa_txt})" if placa_txt else ""
+    return (
+        f"{saudacao} Verifiquei aqui que o seu agendamento {desc_servico} do veículo "
+        f"{veic_txt}{parte_placa} do dia {fmt_data_br(data_iso)} às {hora_hhmm} foi cancelado.\n\n"
+        "Está tudo certo com o cancelamento? Se quiser, já podemos reagendar para outro dia ou você prefere confirmar o cancelamento?"
+    )
+
+
 def mensagem_oferta_rastreador(nome_cli: str, veiculo: str, placa: str, data_iso: str) -> str:
     nome_limpo = str(nome_cli or "").strip()
     saudacao = f"Olá {nome_limpo}, tudo bem?" if nome_limpo else "Olá, tudo bem?"
@@ -1552,6 +1597,23 @@ def mostrar_aviso_pendente():
     if st.session_state.get("aviso_alerta"):
         st.warning(st.session_state.aviso_alerta)
         st.session_state.aviso_alerta = None
+    acao_wa = st.session_state.get("aviso_wa_acao")
+    if acao_wa:
+        card_cls = "cv-card-late" if acao_wa.get("tipo") == "cancelamento" else "cv-card-green"
+        title_cls = "cv-card-late-title" if acao_wa.get("tipo") == "cancelamento" else "cv-card-green-title"
+        sub_cls = "cv-card-late-sub" if acao_wa.get("tipo") == "cancelamento" else "cv-card-green-sub"
+        render_html(
+            f"""
+            <div class="{card_cls}">
+                <div class="{title_cls}">{esc(acao_wa.get('titulo', 'Enviar aviso ao cliente'))}</div>
+                <div class="{sub_cls}">{esc(acao_wa.get('subtitulo', ''))}</div>
+                <div class="cv-card-links-row">
+                    <a class="wa-btn-wide" href="{acao_wa.get('url', '')}" target="_blank">{esc(acao_wa.get('rotulo', '💬 Enviar no WhatsApp'))}</a>
+                </div>
+            </div>
+            """
+        )
+        st.session_state.aviso_wa_acao = None
 
 
 # =========================================================
@@ -2493,6 +2555,8 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
 def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empresas: list, prefixo: str):
     ver = st.session_state.form_ag_ver
     emp_nome = ag.get("empresa_nome", "")
+    emp_info_ag = mapa_empresas.get(emp_nome, {})
+    cat_emp_ag = emp_info_ag.get("categoria_servico") or "Vistoria"
     endereco_cli = (ag.get("endereco") or "").strip()
     tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
     obs_txt = (ag.get("observacao") or "").strip()
@@ -2566,6 +2630,10 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                         if conflito:
                             st.error(f"⛔ Horário indisponível! Já existe um agendamento em {ea_data.strftime('%d/%m/%Y')} às {hora_fmt} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
                         else:
+                            mudou_data_hora = (
+                                str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
+                                or normalizar_hora(ag.get("hora_agendamento")) != hora_fmt
+                            )
                             payload_upd = {
                                 "empresa_nome": ea_emp.strip(),
                                 "tipo_servico": ea_serv,
@@ -2592,6 +2660,23 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                                 st.session_state.ag_edit_aberto_id = None
                                 st.session_state.form_ag_ver += 1
                                 st.session_state.aviso_sucesso = "Agendamento atualizado e sincronizado com o Google Agenda!"
+                                if mudou_data_hora:
+                                    msg_alt = mensagem_reagendamento_whatsapp(
+                                        ea_cli.strip(),
+                                        ea_cat,
+                                        ea_serv,
+                                        ea_veic.strip(),
+                                        ea_placa.strip().upper(),
+                                        ea_data.isoformat(),
+                                        hora_fmt,
+                                    )
+                                    st.session_state.aviso_wa_acao = {
+                                        "tipo": "reagendamento",
+                                        "titulo": f"🔄 Horário alterado para {ea_data.strftime('%d/%m/%Y')} às {hora_fmt}",
+                                        "subtitulo": f"{ea_cli.strip() or 'Cliente'} • {ea_veic.strip()} — toque abaixo para avisar o cliente no WhatsApp:",
+                                        "url": link_whatsapp_com_fallback(ea_wa.strip(), msg_alt),
+                                        "rotulo": "💬 Avisar Reagendamento no WhatsApp",
+                                    }
                                 if err_g:
                                     st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
                                 st.rerun()
@@ -2600,12 +2685,28 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
             with b2:
                 render_html('<span class="marker-red marker-hidden"></span>')
                 if st.button("🗑️ Excluir", key=f"{prefixo}_ea_del_{ag['id']}_{ver}", use_container_width=True):
+                    msg_canc_del = mensagem_cancelamento_whatsapp(
+                        ag.get("cliente_nome", ""),
+                        cat_emp_ag,
+                        tipo_serv_ag,
+                        ag.get("veiculo", ""),
+                        ag.get("placa", ""),
+                        ag.get("data_agendamento", ""),
+                        ag.get("hora_agendamento", ""),
+                    )
                     gcal_excluir_evento(ag.get("google_event_id"))
                     supabase.table("agendamentos").delete().eq("id", ag["id"]).execute()
                     limpar_cache_agendamentos()
                     st.session_state.ag_edit_aberto_id = None
                     st.session_state.os_card_aberto_id = None
                     st.session_state.aviso_sucesso = "Agendamento excluído do app e do Google Agenda."
+                    st.session_state.aviso_wa_acao = {
+                        "tipo": "cancelamento",
+                        "titulo": "❌ Agendamento cancelado / excluído",
+                        "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} ({fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}) — toque abaixo para avisar no WhatsApp:",
+                        "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_canc_del),
+                        "rotulo": "💬 Avisar Cancelamento no WhatsApp",
+                    }
                     st.rerun()
 
         elif modo_atual == "Reagendar":
@@ -2670,6 +2771,22 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                             st.session_state.ag_edit_aberto_id = None
                             st.session_state.form_ag_ver += 1
                             st.session_state.aviso_sucesso = f"Atendimento reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt} e atualizado no Google Agenda!"
+                            msg_reag_wa = mensagem_reagendamento_whatsapp(
+                                ag.get("cliente_nome", ""),
+                                cat_emp_ag,
+                                tipo_serv_ag,
+                                ag.get("veiculo", ""),
+                                ag.get("placa", ""),
+                                nova_data_r.isoformat(),
+                                nova_hora_fmt,
+                            )
+                            st.session_state.aviso_wa_acao = {
+                                "tipo": "reagendamento",
+                                "titulo": f"🔄 Reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}",
+                                "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para enviar a confirmação ao cliente no WhatsApp:",
+                                "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_reag_wa),
+                                "rotulo": "💬 Avisar Reagendamento no WhatsApp",
+                            }
                             if err_g:
                                 st.session_state.aviso_alerta = f"Reagendado no app, mas aviso no Google Agenda: {err_g}"
                             st.rerun()
@@ -2691,13 +2808,29 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                     st.session_state.ag_edit_aberto_id = None
                     st.session_state.form_ag_ver += 1
                     st.session_state.aviso_sucesso = "Atendimento marcado como Frustrada e horário liberado no Google Agenda."
+                    msg_frust_wa = mensagem_cancelamento_whatsapp(
+                        ag.get("cliente_nome", ""),
+                        cat_emp_ag,
+                        tipo_serv_ag,
+                        ag.get("veiculo", ""),
+                        ag.get("placa", ""),
+                        ag.get("data_agendamento", ""),
+                        ag.get("hora_agendamento", ""),
+                    )
+                    st.session_state.aviso_wa_acao = {
+                        "tipo": "cancelamento",
+                        "titulo": "❌ Atendimento marcado como Cancelado / Frustrado",
+                        "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para avisar o cliente no WhatsApp:",
+                        "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_frust_wa),
+                        "rotulo": "💬 Avisar Cancelamento no WhatsApp",
+                    }
                     st.rerun()
                 except Exception as e:
                     st.error(f"Erro ao marcar como frustrada: {e}")
 
 
 # =========================================================
-# CARD DE AGENDAMENTO (COM LOGO PEQUENA + OFERTA PÓS-VISTORIA)
+# CARD DE AGENDAMENTO (COM LOGO + AVISOS WHATSAPP + ROTA)
 # =========================================================
 def render_card_agendamento(
     ag: dict,
@@ -2725,6 +2858,8 @@ def render_card_agendamento(
     endereco_cli = (ag.get("endereco") or "").strip()
     tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
     obs_txt = (ag.get("observacao") or "").strip()
+    reagendada = (not concluida) and (not frustrada) and ("reagendado de" in obs_txt.lower())
+
     card_uid = f"{prefixo}_{ag['id']}"
     os_aberta_neste_card = st.session_state.os_card_aberto_id == card_uid
     edit_aberto_neste_card = st.session_state.ag_edit_aberto_id == card_uid
@@ -2737,6 +2872,30 @@ def render_card_agendamento(
         msg_wa = mensagem_oferta_rastreador(nome_cli, ag.get("veiculo", ""), ag.get("placa", ""), ag.get("data_agendamento", ""))
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a>'
+    elif frustrada:
+        msg_wa = mensagem_cancelamento_whatsapp(
+            nome_cli,
+            categoria_emp,
+            tipo_serv_ag,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+            ag.get("data_agendamento", ""),
+            ag.get("hora_agendamento", ""),
+        )
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">❌ Avisar Cancelamento</a>'
+    elif reagendada and not atrasada:
+        msg_wa = mensagem_reagendamento_whatsapp(
+            nome_cli,
+            categoria_emp,
+            tipo_serv_ag,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+            ag.get("data_agendamento", ""),
+            ag.get("hora_agendamento", ""),
+        )
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">🔄 Avisar Reagendamento</a>'
     else:
         placa_msg = f" (Placa {ag.get('placa', '')})" if (ag.get("placa") or "").strip() else ""
         if alerta_vermelho:
@@ -2762,6 +2921,8 @@ def render_card_agendamento(
         status_badge = '<span class="cv-badge-danger">❌ Frustrada</span>'
     elif atrasada:
         status_badge = '<span class="cv-badge-danger">⚠️ Atrasada</span>'
+    elif reagendada:
+        status_badge = '<span class="cv-badge-amber">🔄 Reagendado</span>'
 
     origem_badge = ""
     if ag.get("origem") == "Google Agenda":
