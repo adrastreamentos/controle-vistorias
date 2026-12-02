@@ -1673,19 +1673,156 @@ def gcal_excluir_evento(event_id: str):
         return False
 
 
-def _detectar_empresa_servico_google(titulo: str, mapa_empresas: dict = None):
-    t_low = str(titulo or "").lower()
-    emp_encontrada = "Google Agenda"
+def _limpar_telefone_google(texto: str) -> str:
+    digitos = re.sub(r"\D", "", str(texto or ""))
+    if not digitos:
+        return ""
+    if digitos.startswith("55") and len(digitos) in (12, 13):
+        digitos = digitos[2:]
+    return digitos
+
+
+def _extrair_campo_rotulado(texto: str, rotulos: list) -> str:
+    if not texto:
+        return ""
+    alvos = "|".join(re.escape(r) for r in rotulos)
+    proximos = (
+        r"(?=\s*\||\r?\n|\s+(?:Servi[çc]o|Tipo(?:\s+de\s+Servi[çc]o)?|Empresa|Cliente|Nome|"
+        r"WhatsApp|Telefone|Ve[íi]culo|Placa|Endere[çc]o|Obs(?:erva[çc][ãa]o)?)\s*:|$)"
+    )
+    m = re.search(rf"(?:^|[\|\n\s\-])(?:{alvos})\s*:\s*(.+?){proximos}", texto, flags=re.IGNORECASE)
+    return m.group(1).strip(" |-;,") if m else ""
+
+
+def _encontrar_empresa_ad(mapa_empresas: dict = None) -> str:
     for nome_emp in (mapa_empresas or {}).keys():
-        if nome_emp and nome_emp.lower() in t_low:
-            emp_encontrada = nome_emp
-            break
-    serv_encontrado = "Vistoria"
+        if "ad rastreamento" in nome_emp.lower():
+            return nome_emp
+    return "AD RASTREAMENTO VEICULAR"
+
+
+def _parse_evento_google(ev: dict, mapa_empresas: dict = None) -> dict:
+    """Separa os campos de eventos do Google Agenda e da IA do WhatsApp Business."""
+    titulo_ev = (ev.get("summary") or "").strip()
+    desc_raw = (ev.get("description") or "").strip()
+    loc_ev = (ev.get("location") or "").strip()
+    desc_low = desc_raw.lower()
+    eh_wa_ai = ("booking notes:" in desc_low) or ("customer phone:" in desc_low)
+
+    # 1. WhatsApp do cliente (prioriza o link wa.me do cliente, que sempre traz o 9º dígito completo)
+    wa_cli = ""
+    for padrao_wa in (
+        r"Chat\s+with\s+customer:\s*https?://wa\.me/(\d+)",
+        r"Customer\s+phone:\s*([+\d\s\-()]+)",
+        r"(?:WhatsApp|Telefone)\s*:\s*([+\d\s\-()]+)",
+    ):
+        m_wa = re.search(padrao_wa, desc_raw, flags=re.IGNORECASE)
+        if m_wa:
+            wa_cli = _limpar_telefone_google(m_wa.group(1))
+            if wa_cli:
+                break
+
+    # 2. Isola o texto útil (apenas o conteúdo de Booking notes quando vier da IA)
+    m_notes = re.search(r"Booking\s+notes:\s*(.+)", desc_raw, flags=re.IGNORECASE | re.DOTALL)
+    texto_util = m_notes.group(1).strip() if m_notes else desc_raw
+
+    # 3. Extrai campos rotulados (padrão definido para a IA)
+    serv_rot = _extrair_campo_rotulado(texto_util, ["Serviço", "Servico", "Tipo de Serviço", "Tipo"])
+    emp_rot = _extrair_campo_rotulado(texto_util, ["Empresa"])
+    cli_rot = _extrair_campo_rotulado(texto_util, ["Cliente", "Nome"])
+    veic_rot = _extrair_campo_rotulado(texto_util, ["Veículo", "Veiculo"])
+    placa_rot = _extrair_campo_rotulado(texto_util, ["Placa"])
+    end_rot = _extrair_campo_rotulado(texto_util, ["Endereço", "Endereco", "Local"])
+    obs_rot = _extrair_campo_rotulado(texto_util, ["Observação", "Observacao", "Obs"])
+
+    base_deteccao = f"{titulo_ev} {serv_rot} {texto_util}".lower()
+
+    # 4. Tipo de serviço
+    serv_final = ""
     for op in TIPOS_RASTREAMENTO_OPCOES + TIPOS_VISTORIA_OPCOES:
-        if op.lower() in t_low:
-            serv_encontrado = op
+        if op.lower() in (serv_rot or "").lower():
+            serv_final = op
             break
-    return emp_encontrada, serv_encontrado
+    if not serv_final:
+        if "instala" in base_deteccao:
+            serv_final = "Instalação"
+        elif "manuten" in base_deteccao:
+            serv_final = "Manutenção"
+        elif "retirad" in base_deteccao:
+            serv_final = "Retirada"
+        else:
+            for op in TIPOS_VISTORIA_OPCOES:
+                if op.lower() in base_deteccao:
+                    serv_final = op
+                    break
+    if not serv_final:
+        serv_final = "Instalação" if (eh_wa_ai or "rastrea" in base_deteccao) else "Cautelar"
+
+    # 5. Empresa parceira
+    emp_final = ""
+    if emp_rot:
+        for nome_emp in (mapa_empresas or {}).keys():
+            if emp_rot.lower() in nome_emp.lower() or nome_emp.lower() in emp_rot.lower():
+                emp_final = nome_emp
+                break
+        if not emp_final:
+            emp_final = emp_rot
+    if not emp_final:
+        for nome_emp in (mapa_empresas or {}).keys():
+            if nome_emp and nome_emp.lower() in base_deteccao:
+                emp_final = nome_emp
+                break
+    if not emp_final:
+        if eh_wa_ai or serv_final in TIPOS_RASTREAMENTO_OPCOES or "rastrea" in base_deteccao:
+            emp_final = _encontrar_empresa_ad(mapa_empresas)
+        else:
+            emp_final = "Google Agenda"
+
+    # 6. Fallback para placa (Mercosul ou antiga) caso não venha rotulada
+    placa_final = re.sub(r"[^A-Z0-9]", "", (placa_rot or "").upper())
+    if not placa_final:
+        m_pl = re.search(r"\b([A-Z]{3}-?\d[A-Z0-9]\d{2})\b", f"{titulo_ev} {texto_util}".upper())
+        if m_pl:
+            placa_final = m_pl.group(1).replace("-", "")
+
+    # 7. Fallback para veículo e endereço se a IA enviar separado por " - "
+    veic_final = veic_rot
+    end_final = end_rot or loc_ev
+    if (not veic_final or not end_final) and " - " in texto_util:
+        partes_traco = [p.strip() for p in texto_util.split(" - ") if p.strip()]
+        partes_livres = [
+            p for p in partes_traco
+            if ":" not in p
+            and not any(k in p.lower() for k in ("instala", "manuten", "retirad", "rastrea", "vistoria"))
+        ]
+        if not veic_final and partes_livres:
+            veic_final = partes_livres.pop(0)
+        if not end_final and partes_livres:
+            end_final = " - ".join(partes_livres)
+
+    if not veic_final:
+        veic_final = titulo_ev if (titulo_ev and titulo_ev.lower() != "agenda") else "Veículo a confirmar"
+
+    cli_final = cli_rot or ("" if titulo_ev.lower() == "agenda" else titulo_ev)
+
+    # 8. Observação limpa (sem o texto técnico em inglês do WhatsApp Business)
+    if obs_rot:
+        obs_final = obs_rot[:300]
+    elif eh_wa_ai:
+        obs_final = "" if (veic_rot or end_rot or cli_rot) else texto_util[:300]
+    else:
+        obs_final = texto_util[:300] if texto_util != titulo_ev else ""
+
+    return {
+        "empresa_nome": emp_final,
+        "tipo_servico": serv_final,
+        "cliente_nome": cli_final,
+        "cliente_whatsapp": wa_cli,
+        "endereco": end_final,
+        "veiculo": veic_final,
+        "placa": placa_final,
+        "observacao": obs_final,
+    }
 
 
 def sincronizar_google_agenda(mapa_empresas: dict = None):
@@ -1767,38 +1904,47 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
 
         if ev_id in por_google_id:
             reg = por_google_id[ev_id]
-            if reg.get("status") == "Agendada" and (
-                str(reg.get("data_agendamento", ""))[:10] != data_iso
-                or normalizar_hora(reg.get("hora_agendamento")) != hora_hhmm
-            ):
-                try:
-                    supabase.table("agendamentos").update(
-                        {"data_agendamento": data_iso, "hora_agendamento": hora_hhmm}
-                    ).eq("id", reg["id"]).execute()
-                    atualizados += 1
-                except Exception:
-                    pass
+            if reg.get("status") == "Agendada":
+                upd = {}
+                if (
+                    str(reg.get("data_agendamento", ""))[:10] != data_iso
+                    or normalizar_hora(reg.get("hora_agendamento")) != hora_hhmm
+                ):
+                    upd["data_agendamento"] = data_iso
+                    upd["hora_agendamento"] = hora_hhmm
+
+                # Reprocessa automaticamente eventos antigos do Google/WhatsApp que vieram sem separar os campos
+                if reg.get("origem") == "Google Agenda" and (
+                    reg.get("veiculo") == "Evento Google Agenda"
+                    or "Business phone:" in str(reg.get("observacao") or "")
+                ):
+                    upd.update(_parse_evento_google(ev, mapa_empresas=mapa_empresas))
+
+                if upd:
+                    try:
+                        supabase.table("agendamentos").update(upd).eq("id", reg["id"]).execute()
+                        atualizados += 1
+                    except Exception:
+                        pass
         else:
             if (data_iso, hora_hhmm) in slots_ocupados:
                 continue
-            titulo_ev = (ev.get("summary") or "Compromisso Google Agenda").strip()
-            emp_det, serv_det = _detectar_empresa_servico_google(titulo_ev, mapa_empresas)
-            desc_ev = (ev.get("description") or "").strip()[:300]
+            dados_ev = _parse_evento_google(ev, mapa_empresas=mapa_empresas)
             try:
                 supabase.table("agendamentos").insert(
                     {
                         "empresa_id": None,
-                        "empresa_nome": emp_det,
-                        "tipo_servico": serv_det,
-                        "cliente_nome": titulo_ev,
-                        "cliente_whatsapp": "",
-                        "endereco": (ev.get("location") or "").strip(),
-                        "veiculo": "Evento Google Agenda",
-                        "placa": "",
+                        "empresa_nome": dados_ev["empresa_nome"],
+                        "tipo_servico": dados_ev["tipo_servico"],
+                        "cliente_nome": dados_ev["cliente_nome"],
+                        "cliente_whatsapp": dados_ev["cliente_whatsapp"],
+                        "endereco": dados_ev["endereco"],
+                        "veiculo": dados_ev["veiculo"],
+                        "placa": dados_ev["placa"],
                         "data_agendamento": data_iso,
                         "hora_agendamento": hora_hhmm,
                         "status": "Agendada",
-                        "observacao": desc_ev,
+                        "observacao": dados_ev["observacao"],
                         "google_event_id": ev_id,
                         "origem": "Google Agenda",
                     }
@@ -2592,15 +2738,16 @@ def render_card_agendamento(
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a>'
     else:
+        placa_msg = f" (Placa {ag.get('placa', '')})" if (ag.get("placa") or "").strip() else ""
         if alerta_vermelho:
             msg_wa = (
-                f"{saudacao} Sobre seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')} "
-                f"(Placa {ag.get('placa', '')}), gostaria de combinar um novo horário/data com você."
+                f"{saudacao} Sobre seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
+                f"{placa_msg}, gostaria de combinar um novo horário/data com você."
             )
         else:
             msg_wa = (
-                f"{saudacao} Confirmando seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')} "
-                f"(Placa {ag.get('placa', '')}) no dia {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
+                f"{saudacao} Confirmando seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
+                f"{placa_msg} no dia {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
             )
         wa_url = link_whatsapp(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
@@ -2640,6 +2787,10 @@ def render_card_agendamento(
     else:
         card_cls, title_cls, sub_cls = "cv-card-booked", "cv-card-title", "cv-card-sub"
 
+    veic_txt = (ag.get("veiculo") or "").strip()
+    placa_txt = (ag.get("placa") or "").strip()
+    titulo_veic_placa = f"{esc(veic_txt)} • {esc(placa_txt)}" if placa_txt else esc(veic_txt or "Veículo a confirmar")
+
     partes_info = []
     if nome_cli:
         partes_info.append(f"👤 {esc(nome_cli)}")
@@ -2663,7 +2814,7 @@ def render_card_agendamento(
                 {origem_badge}
                 {dist_badge_html}
             </div>
-            <div class="{title_cls}">{esc(ag.get('veiculo', ''))} • {esc(ag.get('placa', ''))}</div>
+            <div class="{title_cls}">{titulo_veic_placa}</div>
             <div class="{sub_cls}">{linha_info}</div>
             {end_html}
             {obs_html}
