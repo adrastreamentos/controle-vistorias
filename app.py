@@ -25,6 +25,13 @@ try:
 except ImportError:
     PDF_DISPONIVEL = False
 
+try:
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    GCAL_LIBS_OK = True
+except ImportError:
+    GCAL_LIBS_OK = False
+
 
 # =========================================================
 # CONFIGURAÇÃO DA PÁGINA, FUSO HORÁRIO (BRASIL) E LOGIN
@@ -37,6 +44,8 @@ st.set_page_config(
 )
 
 FUSO_BR = timezone(timedelta(hours=-3))
+GCAL_ESCOPOS = ["https://www.googleapis.com/auth/calendar"]
+GCAL_TIMEZONE = "America/Fortaleza"
 
 
 def agora_br() -> datetime:
@@ -219,8 +228,10 @@ DEFAULTS_SESSAO = {
     "form_os_ver": 0,
     "fin_edit_ver": 0,
     "aviso_sucesso": None,
+    "aviso_alerta": None,
     "fotos_abertas": set(),
     "pdfs_prontos": {},
+    "gcal_ultima_sync": 0.0,
 }
 
 for _k, _v in DEFAULTS_SESSAO.items():
@@ -539,13 +550,13 @@ def aplicar_tema(modo: str):
             font-size: 0.78rem !important;
         }}
 
-        /* LINHA COMPACTA: + NOVO AGENDAMENTO | CALENDÁRIO */
+        /* LINHA COMPACTA: + NOVO AGENDAMENTO | CALENDÁRIO | SYNC GOOGLE */
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) {{
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
             align-items: center !important;
-            gap: 8px !important;
+            gap: 6px !important;
             margin-bottom: 4px !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"],
@@ -555,11 +566,15 @@ def aplicar_tema(modo: str):
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"]:nth-child(1),
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="column"]:nth-child(1) {{
-            flex: 1.2 1 0% !important;
+            flex: 1.25 1 0% !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"]:nth-child(2),
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="column"]:nth-child(2) {{
-            flex: 1 1 0% !important;
+            flex: 0.95 1 0% !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"]:nth-child(3),
+        div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="column"]:nth-child(3) {{
+            flex: 0 0 46px !important;
         }}
 
         /* PARES DE BOTÕES SEMPRE LADO A LADO */
@@ -1293,6 +1308,21 @@ def normalizar_hora(hora_str: str) -> str:
     return parse_hora(hora_str).strftime("%H:%M")
 
 
+def validar_horario_atendimento(data_obj: date, hora_hhmm: str):
+    """Permite agendamentos apenas de segunda a sábado, das 07:00 às 19:00."""
+    if data_obj.weekday() == 6:
+        return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 19:00."
+    h = parse_hora(hora_hhmm)
+    if h < time(7, 0) or h > time(19, 0):
+        return False, "⛔ Horário fora do expediente: agende entre 07:00 e 19:00 (segunda a sábado)."
+    return True, ""
+
+
+def proximo_dia_util_atendimento(data_obj: date) -> date:
+    """Se a data cair no domingo, avança para segunda-feira."""
+    return data_obj + timedelta(days=1) if data_obj.weekday() == 6 else data_obj
+
+
 def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=None):
     ocupados = sorted(
         {
@@ -1519,6 +1549,287 @@ def mostrar_aviso_pendente():
     if st.session_state.aviso_sucesso:
         st.success(st.session_state.aviso_sucesso)
         st.session_state.aviso_sucesso = None
+    if st.session_state.get("aviso_alerta"):
+        st.warning(st.session_state.aviso_alerta)
+        st.session_state.aviso_alerta = None
+
+
+# =========================================================
+# INTEGRAÇÃO GOOGLE AGENDA (SEG A SÁB, 07:00 ÀS 19:00)
+# =========================================================
+def get_gcal_calendar_id() -> str:
+    return str(st.secrets.get("CALENDAR_ID", "ad.rastreamentos@gmail.com")).strip()
+
+
+@st.cache_resource
+def get_gcal_service():
+    """Inicializa a API do Google Calendar usando os Secrets do Streamlit."""
+    if not GCAL_LIBS_OK:
+        return None
+    raw = st.secrets.get("GOOGLE_CREDENTIALS_JSON")
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        creds = service_account.Credentials.from_service_account_info(info, scopes=GCAL_ESCOPOS)
+        return build("calendar", "v3", credentials=creds, cache_discovery=False)
+    except Exception:
+        return None
+
+
+def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: bool = False) -> dict:
+    dt_d = parse_data(ag.get("data_agendamento"))
+    dt_h = parse_hora(ag.get("hora_agendamento"))
+    dt_ini = datetime(dt_d.year, dt_d.month, dt_d.day, dt_h.hour, dt_h.minute, tzinfo=FUSO_BR)
+    dt_fim = dt_ini + timedelta(hours=1)
+
+    emp = (ag.get("empresa_nome") or "").strip()
+    serv = (ag.get("tipo_servico") or "Vistoria").strip()
+    cli = (ag.get("cliente_nome") or "").strip()
+    wa = (ag.get("cliente_whatsapp") or "").strip()
+    veic = (ag.get("veiculo") or "").strip()
+    placa = (ag.get("placa") or "").strip().upper()
+    end = (ag.get("endereco") or "").strip()
+    obs = (ag.get("observacao") or "").strip()
+
+    prefixo = "✅ [CONCLUÍDA] " if concluida else ""
+    detalhe_veic = f"{veic} ({placa})" if (veic and placa) else (veic or placa or cli)
+    titulo = f"{prefixo}[{serv.upper()}] {emp} - {detalhe_veic}" if emp else f"{prefixo}[{serv.upper()}] {detalhe_veic}"
+
+    linhas_desc = [
+        f"Serviço: {serv}",
+        f"Empresa: {emp or '-'}",
+        f"Cliente: {cli or '-'}",
+        f"WhatsApp: {wa or '-'}",
+        f"Veículo: {veic or '-'} | Placa: {placa or '-'}",
+    ]
+    if obs:
+        linhas_desc.append(f"Observação: {obs}")
+    linhas_desc.append("Sincronizado via App Controle de Vistorias")
+
+    cat_emp = ((mapa_empresas or {}).get(emp) or {}).get("categoria_servico") or "Vistoria"
+    if concluida:
+        cor_id = "10"  # Verde
+    elif cat_emp == "Rastreamento" or any(p in serv.lower() for p in ("instala", "manuten", "retirad")):
+        cor_id = "11"  # Vermelho
+    else:
+        cor_id = "3"   # Roxo
+
+    return {
+        "summary": titulo,
+        "location": end,
+        "description": "\n".join(linhas_desc),
+        "start": {"dateTime": dt_ini.isoformat(), "timeZone": GCAL_TIMEZONE},
+        "end": {"dateTime": dt_fim.isoformat(), "timeZone": GCAL_TIMEZONE},
+        "colorId": cor_id,
+        "reminders": {
+            "useDefault": False,
+            "overrides": [{"method": "popup", "minutes": 30}],
+        },
+    }
+
+
+def gcal_criar_evento(ag: dict, mapa_empresas: dict = None):
+    service = get_gcal_service()
+    if not service:
+        return None, "Google Agenda não configurado."
+    try:
+        body = _gcal_montar_corpo_evento(ag, mapa_empresas=mapa_empresas, concluida=False)
+        criado = service.events().insert(calendarId=get_gcal_calendar_id(), body=body).execute()
+        return criado.get("id"), None
+    except Exception as e:
+        return None, str(e)
+
+
+def gcal_atualizar_evento(event_id: str, ag: dict, mapa_empresas: dict = None, concluida: bool = False):
+    service = get_gcal_service()
+    if not service:
+        return event_id, "Google Agenda não configurado."
+    cal_id = get_gcal_calendar_id()
+    body = _gcal_montar_corpo_evento(ag, mapa_empresas=mapa_empresas, concluida=concluida)
+    if event_id:
+        try:
+            atualizado = service.events().update(calendarId=cal_id, eventId=event_id, body=body).execute()
+            return atualizado.get("id", event_id), None
+        except Exception:
+            pass
+    try:
+        criado = service.events().insert(calendarId=cal_id, body=body).execute()
+        return criado.get("id"), None
+    except Exception as e:
+        return event_id, str(e)
+
+
+def gcal_excluir_evento(event_id: str):
+    if not event_id:
+        return True
+    service = get_gcal_service()
+    if not service:
+        return False
+    try:
+        service.events().delete(calendarId=get_gcal_calendar_id(), eventId=event_id).execute()
+        return True
+    except Exception:
+        return False
+
+
+def _detectar_empresa_servico_google(titulo: str, mapa_empresas: dict = None):
+    t_low = str(titulo or "").lower()
+    emp_encontrada = "Google Agenda"
+    for nome_emp in (mapa_empresas or {}).keys():
+        if nome_emp and nome_emp.lower() in t_low:
+            emp_encontrada = nome_emp
+            break
+    serv_encontrado = "Vistoria"
+    for op in TIPOS_RASTREAMENTO_OPCOES + TIPOS_VISTORIA_OPCOES:
+        if op.lower() in t_low:
+            serv_encontrado = op
+            break
+    return emp_encontrada, serv_encontrado
+
+
+def sincronizar_google_agenda(mapa_empresas: dict = None):
+    """Sincroniza eventos nos dois sentidos entre Google Agenda e Supabase."""
+    service = get_gcal_service()
+    if not service:
+        return False, "Google Agenda não conectado (verifique Secrets e requirements.txt)."
+
+    cal_id = get_gcal_calendar_id()
+    agora = agora_br()
+    time_min = (agora - timedelta(days=7)).isoformat()
+    time_max = (agora + timedelta(days=60)).isoformat()
+
+    try:
+        resp = (
+            service.events()
+            .list(
+                calendarId=cal_id,
+                timeMin=time_min,
+                timeMax=time_max,
+                singleEvents=True,
+                showDeleted=True,
+                maxResults=250,
+            )
+            .execute()
+        )
+    except Exception as e:
+        return False, f"Erro ao consultar Google Agenda: {e}"
+
+    try:
+        todos_ags = supabase.table("agendamentos").select("*").execute().data or []
+    except Exception as e:
+        return False, f"Erro ao ler agendamentos: {e}"
+
+    por_google_id = {a["google_event_id"]: a for a in todos_ags if a.get("google_event_id")}
+    slots_ocupados = {
+        (str(a.get("data_agendamento", ""))[:10], normalizar_hora(a.get("hora_agendamento")))
+        for a in todos_ags
+        if a.get("status") != "Frustrada"
+    }
+
+    importados = 0
+    atualizados = 0
+    enviados = 0
+
+    for ev in resp.get("items", []):
+        ev_id = ev.get("id")
+        if not ev_id:
+            continue
+        st_ev = ev.get("status", "confirmed")
+
+        if st_ev == "cancelled":
+            reg = por_google_id.get(ev_id)
+            if reg and reg.get("status") == "Agendada":
+                try:
+                    supabase.table("agendamentos").update(
+                        {
+                            "status": "Frustrada",
+                            "observacao": "Cancelado/removido diretamente no Google Agenda",
+                            "google_event_id": None,
+                        }
+                    ).eq("id", reg["id"]).execute()
+                    atualizados += 1
+                except Exception:
+                    pass
+            continue
+
+        start_info = ev.get("start") or {}
+        if "dateTime" not in start_info:
+            continue  # Ignora feriados e lembretes de dia inteiro
+
+        try:
+            dt_ini = datetime.fromisoformat(start_info["dateTime"].replace("Z", "+00:00")).astimezone(FUSO_BR)
+        except Exception:
+            continue
+
+        data_iso = dt_ini.date().isoformat()
+        hora_hhmm = dt_ini.strftime("%H:%M")
+
+        if ev_id in por_google_id:
+            reg = por_google_id[ev_id]
+            if reg.get("status") == "Agendada" and (
+                str(reg.get("data_agendamento", ""))[:10] != data_iso
+                or normalizar_hora(reg.get("hora_agendamento")) != hora_hhmm
+            ):
+                try:
+                    supabase.table("agendamentos").update(
+                        {"data_agendamento": data_iso, "hora_agendamento": hora_hhmm}
+                    ).eq("id", reg["id"]).execute()
+                    atualizados += 1
+                except Exception:
+                    pass
+        else:
+            if (data_iso, hora_hhmm) in slots_ocupados:
+                continue
+            titulo_ev = (ev.get("summary") or "Compromisso Google Agenda").strip()
+            emp_det, serv_det = _detectar_empresa_servico_google(titulo_ev, mapa_empresas)
+            desc_ev = (ev.get("description") or "").strip()[:300]
+            try:
+                supabase.table("agendamentos").insert(
+                    {
+                        "empresa_id": None,
+                        "empresa_nome": emp_det,
+                        "tipo_servico": serv_det,
+                        "cliente_nome": titulo_ev,
+                        "cliente_whatsapp": "",
+                        "endereco": (ev.get("location") or "").strip(),
+                        "veiculo": "Evento Google Agenda",
+                        "placa": "",
+                        "data_agendamento": data_iso,
+                        "hora_agendamento": hora_hhmm,
+                        "status": "Agendada",
+                        "observacao": desc_ev,
+                        "google_event_id": ev_id,
+                        "origem": "Google Agenda",
+                    }
+                ).execute()
+                slots_ocupados.add((data_iso, hora_hhmm))
+                importados += 1
+            except Exception:
+                pass
+
+    # Envia agendamentos pendentes do app (a partir de hoje) que ainda não estão no Google Agenda
+    hoje_iso = hoje_br().isoformat()
+    for ag in todos_ags:
+        if (
+            ag.get("status") == "Agendada"
+            and not ag.get("google_event_id")
+            and str(ag.get("data_agendamento", ""))[:10] >= hoje_iso
+        ):
+            ev_id_novo, _ = gcal_criar_evento(ag, mapa_empresas=mapa_empresas)
+            if ev_id_novo:
+                try:
+                    supabase.table("agendamentos").update(
+                        {"google_event_id": ev_id_novo, "origem": ag.get("origem") or "App"}
+                    ).eq("id", ag["id"]).execute()
+                    enviados += 1
+                except Exception:
+                    pass
+
+    if importados or atualizados or enviados:
+        limpar_cache_agendamentos()
+
+    return True, f"Sincronizado com Google Agenda ({importados} importado(s), {atualizados} atualizado(s), {enviados} enviado(s))."
 
 
 # =========================================================
@@ -2013,6 +2324,8 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
                     supabase.table("vistorias").insert(payload).execute()
                     if imp and imp.get("agendamento_id"):
                         supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", imp["agendamento_id"]).execute()
+                        if ag and ag.get("google_event_id"):
+                            gcal_atualizar_evento(ag.get("google_event_id"), ag, mapa_empresas=mapa_empresas, concluida=True)
                         limpar_cache_agendamentos()
                     limpar_cache_vistorias()
                     st.session_state.os_card_aberto_id = None
@@ -2099,46 +2412,61 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                 render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
                 if st.button("💾 Salvar Alterações", key=f"{prefixo}_ea_save_{ag['id']}_{ver}", type="primary", use_container_width=True):
                     hora_fmt = ea_hora.strftime("%H:%M")
-                    conflito = verificar_conflito_horario(ea_data.isoformat(), hora_fmt, ignorar_id=ag["id"])
-                    if conflito:
-                        st.error(f"⛔ Horário indisponível! Já existe um agendamento em {ea_data.strftime('%d/%m/%Y')} às {hora_fmt} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
+                    valido_h, msg_h = validar_horario_atendimento(ea_data, hora_fmt)
+                    if not valido_h:
+                        st.error(msg_h)
                     else:
-                        try:
-                            supabase.table("agendamentos").update(
-                                {
-                                    "empresa_nome": ea_emp.strip(),
-                                    "tipo_servico": ea_serv,
-                                    "cliente_nome": ea_cli.strip(),
-                                    "cliente_whatsapp": ea_wa.strip(),
-                                    "endereco": ea_end.strip(),
-                                    "veiculo": ea_veic.strip(),
-                                    "placa": ea_placa.strip().upper(),
-                                    "data_agendamento": ea_data.isoformat(),
-                                    "hora_agendamento": hora_fmt,
-                                    "observacao": ea_obs.strip(),
-                                }
-                            ).eq("id", ag["id"]).execute()
-                            limpar_cache_agendamentos()
-                            st.session_state.ag_edit_aberto_id = None
-                            st.session_state.form_ag_ver += 1
-                            st.session_state.aviso_sucesso = "Agendamento atualizado!"
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Erro ao salvar alterações: {e}")
+                        conflito = verificar_conflito_horario(ea_data.isoformat(), hora_fmt, ignorar_id=ag["id"])
+                        if conflito:
+                            st.error(f"⛔ Horário indisponível! Já existe um agendamento em {ea_data.strftime('%d/%m/%Y')} às {hora_fmt} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
+                        else:
+                            payload_upd = {
+                                "empresa_nome": ea_emp.strip(),
+                                "tipo_servico": ea_serv,
+                                "cliente_nome": ea_cli.strip(),
+                                "cliente_whatsapp": ea_wa.strip(),
+                                "endereco": ea_end.strip(),
+                                "veiculo": ea_veic.strip(),
+                                "placa": ea_placa.strip().upper(),
+                                "data_agendamento": ea_data.isoformat(),
+                                "hora_agendamento": hora_fmt,
+                                "observacao": ea_obs.strip(),
+                            }
+                            try:
+                                novo_ev_id, err_g = gcal_atualizar_evento(
+                                    ag.get("google_event_id"),
+                                    payload_upd,
+                                    mapa_empresas=mapa_empresas,
+                                    concluida=False,
+                                )
+                                if novo_ev_id:
+                                    payload_upd["google_event_id"] = novo_ev_id
+                                supabase.table("agendamentos").update(payload_upd).eq("id", ag["id"]).execute()
+                                limpar_cache_agendamentos()
+                                st.session_state.ag_edit_aberto_id = None
+                                st.session_state.form_ag_ver += 1
+                                st.session_state.aviso_sucesso = "Agendamento atualizado e sincronizado com o Google Agenda!"
+                                if err_g:
+                                    st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao salvar alterações: {e}")
             with b2:
                 render_html('<span class="marker-red marker-hidden"></span>')
                 if st.button("🗑️ Excluir", key=f"{prefixo}_ea_del_{ag['id']}_{ver}", use_container_width=True):
+                    gcal_excluir_evento(ag.get("google_event_id"))
                     supabase.table("agendamentos").delete().eq("id", ag["id"]).execute()
                     limpar_cache_agendamentos()
                     st.session_state.ag_edit_aberto_id = None
                     st.session_state.os_card_aberto_id = None
-                    st.session_state.aviso_sucesso = "Agendamento excluído."
+                    st.session_state.aviso_sucesso = "Agendamento excluído do app e do Google Agenda."
                     st.rerun()
 
         elif modo_atual == "Reagendar":
             todos_ags_cache = carregar_agendamentos(apenas_agendadas=False)
             st.caption(f"Agendamento atual: **{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}**")
-            data_padrao_reag = hoje_br() + timedelta(days=1) if parse_data(ag.get("data_agendamento")) <= hoje_br() else parse_data(ag.get("data_agendamento"))
+            data_base_r = hoje_br() + timedelta(days=1) if parse_data(ag.get("data_agendamento")) <= hoje_br() else parse_data(ag.get("data_agendamento"))
+            data_padrao_reag = proximo_dia_util_atendimento(data_base_r)
 
             rc1, rc2 = st.columns(2)
             with rc1:
@@ -2152,27 +2480,55 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
             else:
                 nova_hora_fmt = hora_r_sel
 
+            if nova_data_r.weekday() == 6:
+                st.error("⛔ Domingos bloqueados: escolha uma data de segunda a sábado.")
+
             motivo_reag = st.text_area("Motivo do Reagendamento (Observação)", placeholder="Ex: Não deu tempo de chegar / Cliente pediu para remarcar / Imprevisto na rota", height=78, key=f"{prefixo}_reag_obs_{ag['id']}_{ver}")
 
             if st.button("🔄 Confirmar Reagendamento", key=f"{prefixo}_reag_btn_{ag['id']}_{ver}", type="primary", use_container_width=True):
-                conflito_r = verificar_conflito_horario(nova_data_r.isoformat(), nova_hora_fmt, ignorar_id=ag["id"])
-                if conflito_r:
-                    st.error(f"⛔ Horário indisponível! Já existe um agendamento em {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt} ({conflito_r.get('empresa_nome', '')} — {conflito_r.get('veiculo', '')}).")
+                valido_r, msg_r = validar_horario_atendimento(nova_data_r, nova_hora_fmt)
+                if not valido_r:
+                    st.error(msg_r)
                 else:
-                    data_ant = fmt_data_br(ag.get("data_agendamento"))
-                    hora_ant = ag.get("hora_agendamento", "")
-                    obs_final = f"Reagendado de {data_ant} {hora_ant}: {motivo_reag.strip()}" if motivo_reag.strip() else f"Reagendado de {data_ant} {hora_ant}"
-                    try:
-                        supabase.table("agendamentos").update(
-                            {"data_agendamento": nova_data_r.isoformat(), "hora_agendamento": nova_hora_fmt, "status": "Agendada", "observacao": obs_final}
-                        ).eq("id", ag["id"]).execute()
-                        limpar_cache_agendamentos()
-                        st.session_state.ag_edit_aberto_id = None
-                        st.session_state.form_ag_ver += 1
-                        st.session_state.aviso_sucesso = f"Atendimento reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}!"
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro ao reagendar: {e}")
+                    conflito_r = verificar_conflito_horario(nova_data_r.isoformat(), nova_hora_fmt, ignorar_id=ag["id"])
+                    if conflito_r:
+                        st.error(f"⛔ Horário indisponível! Já existe um agendamento em {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt} ({conflito_r.get('empresa_nome', '')} — {conflito_r.get('veiculo', '')}).")
+                    else:
+                        data_ant = fmt_data_br(ag.get("data_agendamento"))
+                        hora_ant = ag.get("hora_agendamento", "")
+                        obs_final = f"Reagendado de {data_ant} {hora_ant}: {motivo_reag.strip()}" if motivo_reag.strip() else f"Reagendado de {data_ant} {hora_ant}"
+                        ag_reag = {
+                            **ag,
+                            "data_agendamento": nova_data_r.isoformat(),
+                            "hora_agendamento": nova_hora_fmt,
+                            "status": "Agendada",
+                            "observacao": obs_final,
+                        }
+                        try:
+                            novo_ev_id, err_g = gcal_atualizar_evento(
+                                ag.get("google_event_id"),
+                                ag_reag,
+                                mapa_empresas=mapa_empresas,
+                                concluida=False,
+                            )
+                            upd_reag = {
+                                "data_agendamento": nova_data_r.isoformat(),
+                                "hora_agendamento": nova_hora_fmt,
+                                "status": "Agendada",
+                                "observacao": obs_final,
+                            }
+                            if novo_ev_id:
+                                upd_reag["google_event_id"] = novo_ev_id
+                            supabase.table("agendamentos").update(upd_reag).eq("id", ag["id"]).execute()
+                            limpar_cache_agendamentos()
+                            st.session_state.ag_edit_aberto_id = None
+                            st.session_state.form_ag_ver += 1
+                            st.session_state.aviso_sucesso = f"Atendimento reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt} e atualizado no Google Agenda!"
+                            if err_g:
+                                st.session_state.aviso_alerta = f"Reagendado no app, mas aviso no Google Agenda: {err_g}"
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro ao reagendar: {e}")
 
         else:
             st.caption("Marca o atendimento em vermelho com o motivo e libera o horário antigo na agenda.")
@@ -2181,11 +2537,14 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
             if st.button("❌ Marcar como Frustrada", key=f"{prefixo}_frust_btn_{ag['id']}_{ver}", use_container_width=True):
                 obs_f = motivo_frust.strip() or "Atendimento frustrado — aguardando reagendamento"
                 try:
-                    supabase.table("agendamentos").update({"status": "Frustrada", "observacao": obs_f}).eq("id", ag["id"]).execute()
+                    gcal_excluir_evento(ag.get("google_event_id"))
+                    supabase.table("agendamentos").update(
+                        {"status": "Frustrada", "observacao": obs_f, "google_event_id": None}
+                    ).eq("id", ag["id"]).execute()
                     limpar_cache_agendamentos()
                     st.session_state.ag_edit_aberto_id = None
                     st.session_state.form_ag_ver += 1
-                    st.session_state.aviso_sucesso = "Atendimento marcado como Frustrada. Você pode reagendá-lo quando combinar com o cliente."
+                    st.session_state.aviso_sucesso = "Atendimento marcado como Frustrada e horário liberado no Google Agenda."
                     st.rerun()
                 except Exception as e:
                     st.error(f"Erro ao marcar como frustrada: {e}")
@@ -2257,6 +2616,10 @@ def render_card_agendamento(
     elif atrasada:
         status_badge = '<span class="cv-badge-danger">⚠️ Atrasada</span>'
 
+    origem_badge = ""
+    if ag.get("origem") == "Google Agenda":
+        origem_badge = '<span class="cv-badge-amber">📆 Google</span>'
+
     dist_badge_html = ""
     if dist_info and not concluida:
         aprox = "~" if dist_info.get("estimada") else ""
@@ -2297,6 +2660,7 @@ def render_card_agendamento(
                 <span style="font-size:1.0rem;font-weight:800;">{topo_tempo}</span>
                 {status_badge}
                 {emp_badge_html}
+                {origem_badge}
                 {dist_badge_html}
             </div>
             <div class="{title_cls}">{esc(ag.get('veiculo', ''))} • {esc(ag.get('placa', ''))}</div>
@@ -2334,6 +2698,8 @@ def render_card_agendamento(
                             }
                         ).execute()
                         supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", ag["id"]).execute()
+                        if ag.get("google_event_id"):
+                            gcal_atualizar_evento(ag.get("google_event_id"), ag, mapa_empresas=mapa_empresas, concluida=True)
                         limpar_cache_agendamentos()
                         limpar_cache_vistorias()
                         st.session_state.os_card_aberto_id = None
@@ -2735,9 +3101,26 @@ def tela_perfil():
     else:
         st.info("Cadastre seu Ponto Base acima para ver a distância em km e minutos de cada atendimento.")
 
+    # Status da conexão com o Google Agenda
+    render_html('<div class="cv-card-sep"></div>')
+    if get_gcal_service():
+        render_html(
+            f"""
+            <div class="cv-card-green">
+                <div class="cv-card-green-title">📆 Google Agenda conectado</div>
+                <div class="cv-card-green-sub">
+                    Agenda sincronizada: <strong>{esc(get_gcal_calendar_id())}</strong><br>
+                    Horário técnico: Segunda a Sábado, das 07:00 às 19:00.
+                </div>
+            </div>
+            """
+        )
+    else:
+        st.warning("Google Agenda ainda não conectado. Verifique `GOOGLE_CREDENTIALS_JSON` nos Secrets e as bibliotecas no `requirements.txt`.")
+
 
 # =========================================================
-# TELA 2: AGENDA
+# TELA 2: AGENDA (SINCRONIZADA COM GOOGLE AGENDA)
 # =========================================================
 def _ao_mudar_calendario_agenda():
     st.session_state.agenda_filtro = "Data"
@@ -2762,6 +3145,12 @@ def tela_agenda():
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
+
+    # Sincronização automática silenciosa a cada 5 minutos
+    if get_gcal_service() and (time_mod.time() - st.session_state.gcal_ultima_sync > 300):
+        sincronizar_google_agenda(mapa_empresas=mapa_empresas)
+        st.session_state.gcal_ultima_sync = time_mod.time()
+
     todos_agendamentos = carregar_agendamentos(apenas_agendadas=False)
 
     atrasadas_ou_frustradas = [ag for ag in todos_agendamentos if ag.get("status") == "Frustrada" or agendamento_esta_atrasado(ag)]
@@ -2788,7 +3177,7 @@ def tela_agenda():
                     st.session_state.pending_cal_data = amanha
                 st.rerun()
 
-    u1, u2 = st.columns([1.2, 1.0])
+    u1, u2, u3 = st.columns([1.25, 0.95, 0.35])
     with u1:
         render_html('<span class="cv-util-row-marker marker-hidden"></span>')
         if not st.session_state.mostrar_novo_ag:
@@ -2798,17 +3187,26 @@ def tela_agenda():
             st.rerun()
     with u2:
         st.date_input("Pesquisar data", format="DD/MM/YYYY", key="cal_pesquisa_agenda", on_change=_ao_mudar_calendario_agenda, label_visibility="collapsed")
+    with u3:
+        if st.button("🔄", key="btn_sync_gcal", help="Sincronizar agora com Google Agenda", use_container_width=True):
+            ok_sync, msg_sync = sincronizar_google_agenda(mapa_empresas=mapa_empresas)
+            st.session_state.gcal_ultima_sync = time_mod.time()
+            if ok_sync:
+                st.session_state.aviso_sucesso = msg_sync
+            else:
+                st.session_state.aviso_alerta = msg_sync
+            st.rerun()
 
     if st.session_state.mostrar_novo_ag:
         if st.session_state.agenda_filtro == "Amanhã":
-            data_default_novo = amanha
+            data_default_novo = proximo_dia_util_atendimento(amanha)
         elif st.session_state.agenda_filtro == "Data" and st.session_state.agenda_data_busca:
-            data_default_novo = st.session_state.agenda_data_busca
+            data_default_novo = proximo_dia_util_atendimento(st.session_state.agenda_data_busca)
         else:
-            data_default_novo = hoje
+            data_default_novo = proximo_dia_util_atendimento(hoje)
 
         with st.container(border=True):
-            st.markdown("**📅 Novo Agendamento**")
+            st.markdown("**📅 Novo Agendamento (Seg a Sáb • 07:00 às 19:00)**")
             if nomes_empresas:
                 empresa_sel = st.selectbox("Empresa", nomes_empresas, key=f"ag_emp_{ver}")
                 emp_obj = mapa_empresas.get(empresa_sel, {})
@@ -2849,7 +3247,9 @@ def tela_agenda():
             else:
                 hora_escolhida_fmt = hora_sel_op
 
-            if disponiveis_data:
+            if data_ag.weekday() == 6:
+                st.error("⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 19:00.")
+            elif disponiveis_data:
                 st.caption(f"🟢 {len(disponiveis_data)} horário(s) livre(s) em {data_ag.strftime('%d/%m/%Y')}: {', '.join(disponiveis_data)}")
             else:
                 st.warning(f"Todos os horários padrão (07:00 às 19:00) estão preenchidos em {data_ag.strftime('%d/%m/%Y')}.")
@@ -2861,40 +3261,48 @@ def tela_agenda():
                 if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
                     st.warning("Preencha Empresa, Cliente, Veículo e Placa.")
                 else:
-                    conflito = verificar_conflito_horario(data_ag.isoformat(), hora_escolhida_fmt)
-                    if conflito:
-                        st.error(f"⛔ Não é possível agendar! Já existe um atendimento em **{data_ag.strftime('%d/%m/%Y')}** às **{hora_escolhida_fmt}** ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
+                    valido_h, msg_h = validar_horario_atendimento(data_ag, hora_escolhida_fmt)
+                    if not valido_h:
+                        st.error(msg_h)
                     else:
-                        try:
-                            supabase.table("agendamentos").insert(
-                                {
-                                    "empresa_id": None,
-                                    "empresa_nome": empresa_sel.strip(),
-                                    "tipo_servico": tipo_serv_sel,
-                                    "cliente_nome": cliente_nome.strip(),
-                                    "cliente_whatsapp": cliente_wa.strip(),
-                                    "endereco": endereco_cli.strip(),
-                                    "veiculo": veiculo.strip(),
-                                    "placa": placa.strip().upper(),
-                                    "data_agendamento": data_ag.isoformat(),
-                                    "hora_agendamento": hora_escolhida_fmt,
-                                    "status": "Agendada",
-                                }
-                            ).execute()
-                            limpar_cache_agendamentos()
-                            st.session_state.form_ag_ver += 1
-                            st.session_state.mostrar_novo_ag = False
-                            st.session_state.pending_cal_data = data_ag
-                            if data_ag == hoje:
-                                st.session_state.agenda_filtro, st.session_state.agenda_data_busca = "Hoje", None
-                            elif data_ag == amanha:
-                                st.session_state.agenda_filtro, st.session_state.agenda_data_busca = "Amanhã", None
-                            else:
-                                st.session_state.agenda_filtro, st.session_state.agenda_data_busca = "Data", data_ag
-                            st.session_state.aviso_sucesso = f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt}!"
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Erro ao salvar agendamento: {e}")
+                        conflito = verificar_conflito_horario(data_ag.isoformat(), hora_escolhida_fmt)
+                        if conflito:
+                            st.error(f"⛔ Não é possível agendar! Já existe um atendimento em **{data_ag.strftime('%d/%m/%Y')}** às **{hora_escolhida_fmt}** ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
+                        else:
+                            payload_novo = {
+                                "empresa_id": None,
+                                "empresa_nome": empresa_sel.strip(),
+                                "tipo_servico": tipo_serv_sel,
+                                "cliente_nome": cliente_nome.strip(),
+                                "cliente_whatsapp": cliente_wa.strip(),
+                                "endereco": endereco_cli.strip(),
+                                "veiculo": veiculo.strip(),
+                                "placa": placa.strip().upper(),
+                                "data_agendamento": data_ag.isoformat(),
+                                "hora_agendamento": hora_escolhida_fmt,
+                                "status": "Agendada",
+                                "origem": "App",
+                            }
+                            try:
+                                ev_id_novo, err_g = gcal_criar_evento(payload_novo, mapa_empresas=mapa_empresas)
+                                payload_novo["google_event_id"] = ev_id_novo
+                                supabase.table("agendamentos").insert(payload_novo).execute()
+                                limpar_cache_agendamentos()
+                                st.session_state.form_ag_ver += 1
+                                st.session_state.mostrar_novo_ag = False
+                                st.session_state.pending_cal_data = data_ag
+                                if data_ag == hoje:
+                                    st.session_state.agenda_filtro, st.session_state.agenda_data_busca = "Hoje", None
+                                elif data_ag == amanha:
+                                    st.session_state.agenda_filtro, st.session_state.agenda_data_busca = "Amanhã", None
+                                else:
+                                    st.session_state.agenda_filtro, st.session_state.agenda_data_busca = "Data", data_ag
+                                st.session_state.aviso_sucesso = f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt} e enviado ao Google Agenda!"
+                                if err_g:
+                                    st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao salvar agendamento: {e}")
 
     if st.session_state.agenda_filtro == "Atrasadas":
         render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas / Frustradas • {len(atrasadas_ou_frustradas)} atendimento(s)</div>')
@@ -2987,14 +3395,19 @@ def tela_agenda():
 
         if horarios_preenchidos:
             st.caption(f"Preenchidos: {', '.join(horarios_preenchidos)}")
-        if horarios_disponiveis:
+        if data_ref.weekday() == 6:
+            st.caption("🔴 Domingo: sem atendimentos técnicos agendados.")
+        elif horarios_disponiveis:
             pills_livres = "".join(f'<span class="cv-slot-pill-free">{h}</span>' for h in horarios_disponiveis)
             render_html(f'<div style="font-size:0.82rem;font-weight:700;margin-top:6px;">🟢 Horários disponíveis ({len(horarios_disponiveis)}):</div><div class="cv-slots-pills">{pills_livres}</div>')
         else:
             st.caption("🔴 Todos os horários padrão (07:00 às 19:00) preenchidos.")
 
     if not ags_do_dia:
-        st.info("Nenhum agendamento para este dia — todos os horários (07:00 às 19:00) estão livres.")
+        if data_ref.weekday() == 6:
+            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 19:00).")
+        else:
+            st.info("Nenhum agendamento para este dia — todos os horários (07:00 às 19:00) estão livres.")
     else:
         for ag in ags_do_dia:
             render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo=f"dia_{data_ref.isoformat()}", ponto_base=ponto_base, dist_info=distancias_dia.get(ag["id"]), eh_mais_proximo=(ag["id"] == id_mais_proximo), mostrar_data=False)
