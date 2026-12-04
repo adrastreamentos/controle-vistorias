@@ -47,6 +47,7 @@ st.set_page_config(
 FUSO_BR = timezone(timedelta(hours=-3))
 GCAL_ESCOPOS = ["https://www.googleapis.com/auth/calendar"]
 GCAL_TIMEZONE = "America/Fortaleza"
+GCAL_ALARMES_MINUTOS = [720, 120, 30]  # 12h, 2h e 30 min antes
 
 
 def agora_br() -> datetime:
@@ -93,6 +94,16 @@ DIAS_SEMANA_COMPLETO = [
     "Quarta-feira",
     "Quinta-feira",
     "Sexta-feira",
+    "Sábado",
+    "Domingo",
+]
+
+DIAS_SEMANA_RADAR = [
+    "Segunda",
+    "Terça",
+    "Quarta",
+    "Quinta",
+    "Sexta",
     "Sábado",
     "Domingo",
 ]
@@ -257,7 +268,7 @@ def fechar_paineis_abertos():
 
 
 # =========================================================
-# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + CALENDÁRIO + LAYOUT
+# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + RADAR + CALENDÁRIO
 # =========================================================
 def aplicar_tema(modo: str):
     if modo == "escuro":
@@ -291,6 +302,10 @@ def aplicar_tema(modo: str):
             "green_badge_text": "#6EE7B7",
             "amber_bg": "#33260E",
             "amber_text": "#FDE68A",
+            "next_card_bg": "#271F12",
+            "next_card_border": "#D97706",
+            "next_pill_bg": "#452A0C",
+            "next_pill_text": "#FCD34D",
             "sec_btn_bg": "#222634",
             "sec_btn_text": "#E5E7EB",
             "sec_btn_border": "#363C52",
@@ -331,6 +346,10 @@ def aplicar_tema(modo: str):
             "green_badge_text": "#047857",
             "amber_bg": "#FEF3C7",
             "amber_text": "#92400E",
+            "next_card_bg": "#FFFBEB",
+            "next_card_border": "#D97706",
+            "next_pill_bg": "#FDE68A",
+            "next_pill_text": "#92400E",
             "sec_btn_bg": "#FFFFFF",
             "sec_btn_text": "#374151",
             "sec_btn_border": "#D1D5DB",
@@ -374,6 +393,10 @@ def aplicar_tema(modo: str):
             --green-badge-text: {cores['green_badge_text']};
             --amber-bg: {cores['amber_bg']};
             --amber-text: {cores['amber_text']};
+            --next-card-bg: {cores['next_card_bg']};
+            --next-card-border: {cores['next_card_border']};
+            --next-pill-bg: {cores['next_pill_bg']};
+            --next-pill-text: {cores['next_pill_text']};
             --sec-btn-bg: {cores['sec_btn_bg']};
             --sec-btn-text: {cores['sec_btn_text']};
             --sec-btn-border: {cores['sec_btn_border']};
@@ -576,6 +599,127 @@ def aplicar_tema(modo: str):
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"]:nth-child(2),
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="column"]:nth-child(2) {{
             flex: 0 0 48px !important;
+        }}
+
+        /* DESTAQUE: PRÓXIMO ATENDIMENTO + RADAR PRÓXIMOS DIAS */
+        .cv-next-card {{
+            background: var(--next-card-bg);
+            border: 1.5px solid var(--next-card-border);
+            border-left: 6px solid var(--next-card-border);
+            border-radius: 15px;
+            padding: 13px 15px;
+            margin-bottom: 10px;
+            box-shadow: var(--shadow);
+        }}
+        .cv-next-card-late {{
+            background: var(--late-card-bg);
+            border: 1.5px solid var(--late-card-border);
+            border-left: 6px solid var(--red);
+            border-radius: 15px;
+            padding: 13px 15px;
+            margin-bottom: 10px;
+            box-shadow: var(--shadow);
+        }}
+        .cv-next-top {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 6px;
+        }}
+        .cv-next-kicker {{
+            font-size: 0.78rem;
+            font-weight: 800;
+            letter-spacing: 0.3px;
+            color: var(--text);
+            text-transform: uppercase;
+        }}
+        .cv-next-countdown {{
+            background: var(--next-pill-bg);
+            color: var(--next-pill-text);
+            font-weight: 800;
+            font-size: 0.76rem;
+            padding: 3px 10px;
+            border-radius: 999px;
+            display: inline-block;
+            white-space: nowrap;
+        }}
+        .cv-radar-head {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 6px;
+            padding-bottom: 6px;
+            border-bottom: 1px solid var(--border);
+        }}
+        .cv-radar-title {{
+            font-weight: 800;
+            font-size: 0.95rem;
+            color: var(--text);
+        }}
+        .cv-radar-alarm-pill {{
+            background: var(--surface-soft);
+            border: 1px solid var(--border);
+            color: var(--muted);
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 3px 9px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }}
+        .cv-radar-day-title {{
+            font-weight: 800;
+            font-size: 0.88rem;
+            color: var(--text);
+            line-height: 1.25;
+        }}
+        .cv-radar-times {{
+            font-size: 0.80rem;
+            color: var(--muted);
+            margin-top: 2px;
+            line-height: 1.3;
+        }}
+        .cv-radar-divider {{
+            height: 1px;
+            background-color: var(--border);
+            margin: 6px 0;
+            opacity: 0.75;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="column"] {{
+            min-width: 0 !important;
+            width: auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="stColumn"]:nth-child(1),
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="column"]:nth-child(1) {{
+            flex: 1 1 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="stColumn"]:nth-child(2),
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="column"]:nth-child(2) {{
+            flex: 0 0 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) button {{
+            border-radius: 999px !important;
+            padding: 4px 10px !important;
+            min-height: 32px !important;
+            background-color: var(--surface-soft) !important;
+            border: 1px solid var(--border) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) button p {{
+            font-size: 0.75rem !important;
+            font-weight: 700 !important;
+            color: var(--text) !important;
         }}
 
         /* CALENDÁRIO VISUAL MENSAL (GRADE 7 COLUNAS SEMPRE LADO A LADO) */
@@ -1536,6 +1680,25 @@ def eh_servico_vistoria(reg: dict, mapa_empresas: dict) -> bool:
     return True
 
 
+def mensagem_a_caminho_whatsapp(
+    nome_cli: str,
+    categoria_emp: str,
+    tipo_serv_ag: str,
+    veiculo: str,
+    placa: str,
+) -> str:
+    nome_limpo = str(nome_cli or "").strip()
+    saudacao = f"Olá {nome_limpo}, tudo bem?" if nome_limpo else "Olá, tudo bem?"
+    desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
+    veic_txt = str(veiculo or "seu veículo").strip()
+    placa_txt = str(placa or "").strip().upper()
+    parte_placa = f" (Placa {placa_txt})" if placa_txt else ""
+    return (
+        f"{saudacao} O técnico já está a caminho para realizar o seu atendimento "
+        f"{desc_servico} do veículo {veic_txt}{parte_placa}. Previsão de chegada em breve!"
+    )
+
+
 def mensagem_reagendamento_whatsapp(
     nome_cli: str,
     categoria_emp: str,
@@ -1731,7 +1894,7 @@ def mostrar_aviso_pendente():
 
 
 # =========================================================
-# INTEGRAÇÃO GOOGLE AGENDA (SEG A SÁB, 07:00 ÀS 19:00)
+# INTEGRAÇÃO GOOGLE AGENDA (ALARMES 12H, 2H E 30M ANTES)
 # =========================================================
 def get_gcal_calendar_id() -> str:
     return str(st.secrets.get("CALENDAR_ID", "ad.rastreamentos@gmail.com")).strip()
@@ -1751,6 +1914,13 @@ def get_gcal_service():
         return build("calendar", "v3", credentials=creds, cache_discovery=False)
     except Exception:
         return None
+
+
+def _gcal_reminders_payload() -> dict:
+    return {
+        "useDefault": False,
+        "overrides": [{"method": "popup", "minutes": m} for m in GCAL_ALARMES_MINUTOS],
+    }
 
 
 def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: bool = False) -> dict:
@@ -1798,11 +1968,25 @@ def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: b
         "start": {"dateTime": dt_ini.isoformat(), "timeZone": GCAL_TIMEZONE},
         "end": {"dateTime": dt_fim.isoformat(), "timeZone": GCAL_TIMEZONE},
         "colorId": cor_id,
-        "reminders": {
-            "useDefault": False,
-            "overrides": [{"method": "popup", "minutes": 30}],
-        },
+        "reminders": _gcal_reminders_payload(),
     }
+
+
+def gcal_aplicar_lembretes(event_id: str):
+    """Aplica os 3 alarmes (12h, 2h e 30m) em eventos criados fora do app (ex.: IA WhatsApp)."""
+    if not event_id:
+        return
+    service = get_gcal_service()
+    if not service:
+        return
+    try:
+        service.events().patch(
+            calendarId=get_gcal_calendar_id(),
+            eventId=event_id,
+            body={"reminders": _gcal_reminders_payload()},
+        ).execute()
+    except Exception:
+        pass
 
 
 def gcal_criar_evento(ag: dict, mapa_empresas: dict = None):
@@ -2093,6 +2277,13 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
                         atualizados += 1
                     except Exception:
                         pass
+
+                # Garante que eventos futuros no Google Agenda já tenham os 3 alarmes (12h, 2h, 30m)
+                if dt_ini > agora:
+                    rem_atual = (ev.get("reminders") or {}).get("overrides") or []
+                    mins_atuais = {int(r.get("minutes", -1)) for r in rem_atual if r.get("method") == "popup"}
+                    if not set(GCAL_ALARMES_MINUTOS).issubset(mins_atuais):
+                        gcal_aplicar_lembretes(ev_id)
         else:
             if (data_iso, hora_hhmm) in slots_ocupados:
                 continue
@@ -2116,6 +2307,8 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
                         "origem": "Google Agenda",
                     }
                 ).execute()
+                if dt_ini > agora:
+                    gcal_aplicar_lembretes(ev_id)
                 slots_ocupados.add((data_iso, hora_hhmm))
                 importados += 1
             except Exception:
@@ -3531,6 +3724,7 @@ def tela_perfil():
                 <div class="cv-card-green-title">📆 Google Agenda conectado</div>
                 <div class="cv-card-green-sub">
                     Agenda sincronizada: <strong>{esc(get_gcal_calendar_id())}</strong><br>
+                    🔔 Alarmes automáticos no celular: <strong>12h, 2h e 30 min antes</strong>.<br>
                     Horário técnico: Segunda a Sábado, das 07:00 às 19:00.
                 </div>
             </div>
@@ -3538,6 +3732,186 @@ def tela_perfil():
         )
     else:
         st.warning("Google Agenda ainda não conectado. Verifique `GOOGLE_CREDENTIALS_JSON` nos Secrets e as bibliotecas no `requirements.txt`.")
+
+
+# =========================================================
+# RADAR: PRÓXIMO ATENDIMENTO + PRÓXIMOS DIAS
+# =========================================================
+def _formatar_contagem_regressiva(dt_ag: datetime, agora: datetime):
+    diff_min = int((dt_ag - agora).total_seconds() // 60)
+    hoje = agora.date()
+    amanha = hoje + timedelta(days=1)
+
+    if diff_min < -1:
+        atraso = abs(diff_min)
+        if atraso < 60:
+            return f"⚠️ Atrasado há {atraso} min", True
+        h, m = atraso // 60, atraso % 60
+        return (f"⚠️ Atrasado há {h}h{m:02d}" if m else f"⚠️ Atrasado há {h}h"), True
+
+    if diff_min <= 5:
+        return "🚨 Começa agora", False
+    if diff_min < 60:
+        return f"⏳ Em {diff_min} min", False
+    if dt_ag.date() == hoje:
+        h, m = diff_min // 60, diff_min % 60
+        return (f"⏳ Em {h}h{m:02d}" if m else f"⏳ Em {h}h"), False
+    if dt_ag.date() == amanha:
+        return f"📅 Amanhã • {dt_ag.strftime('%H:%M')}", False
+    return f"📅 {DIAS_SEMANA_CURTO[dt_ag.weekday()]} {dt_ag.strftime('%d/%m')} • {dt_ag.strftime('%H:%M')}", False
+
+
+def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas: dict, ponto_base: str):
+    agora = agora_br()
+    hoje_iso = agora.date().isoformat()
+    candidatos = [
+        ag for ag in todos_agendamentos
+        if ag.get("status") == "Agendada" and str(ag.get("data_agendamento", ""))[:10] >= hoje_iso
+    ]
+    if not candidatos:
+        return
+
+    candidatos.sort(key=lambda a: (str(a.get("data_agendamento", ""))[:10], normalizar_hora(a.get("hora_agendamento"))))
+    prox = candidatos[0]
+
+    dt_d = parse_data(prox.get("data_agendamento"))
+    dt_h = parse_hora(prox.get("hora_agendamento"))
+    dt_ag = datetime(dt_d.year, dt_d.month, dt_d.day, dt_h.hour, dt_h.minute, tzinfo=FUSO_BR)
+    texto_contagem, esta_atrasado = _formatar_contagem_regressiva(dt_ag, agora)
+
+    emp_nome = prox.get("empresa_nome", "")
+    emp_info = mapa_empresas.get(emp_nome, {})
+    cat_emp = emp_info.get("categoria_servico") or "Vistoria"
+    eh_rastreamento = not eh_servico_vistoria(prox, mapa_empresas)
+    badge_cls = "cv-badge-red" if eh_rastreamento else "cv-badge-purple"
+    emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
+
+    veic_txt = (prox.get("veiculo") or "").strip()
+    placa_txt = (prox.get("placa") or "").strip()
+    titulo_veic = f"{esc(veic_txt)} • {esc(placa_txt)}" if placa_txt else esc(veic_txt or "Veículo a confirmar")
+    serv_txt = (prox.get("tipo_servico") or "").strip()
+    cli_txt = (prox.get("cliente_nome") or "").strip()
+    end_txt = (prox.get("endereco") or "").strip()
+
+    dist_info = calcular_distancia_rota(ponto_base, end_txt) if (ponto_base and end_txt) else None
+    partes_sub = []
+    if serv_txt:
+        partes_sub.append(esc(serv_txt))
+    if cli_txt:
+        partes_sub.append(esc(cli_txt))
+    if end_txt:
+        tempo_str = f" (~{fmt_tempo(dist_info['minutos'])})" if dist_info else ""
+        partes_sub.append(f"📍 {esc(end_txt)}{tempo_str}")
+    linha_sub = " • ".join(partes_sub)
+
+    msg_cam = mensagem_a_caminho_whatsapp(cli_txt, cat_emp, serv_txt, veic_txt, placa_txt)
+    wa_url = link_whatsapp_com_fallback(prox.get("cliente_whatsapp", ""), msg_cam)
+    maps_url = link_rota_maps(end_txt)
+    maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Abrir Rota</a>' if maps_url else ""
+
+    card_cls = "cv-next-card-late" if esta_atrasado else "cv-next-card"
+    kicker_txt = "🚨 ATENDIMENTO EM ATRASO" if esta_atrasado else "🔔 PRÓXIMO ATENDIMENTO"
+    pill_cls = "cv-badge-danger" if esta_atrasado else "cv-next-countdown"
+    title_cls = "cv-card-late-title" if esta_atrasado else "cv-card-title"
+    sub_cls = "cv-card-late-sub" if esta_atrasado else "cv-card-sub"
+    hora_label = normalizar_hora(prox.get("hora_agendamento"))
+
+    render_html(
+        f"""
+        <div class="{card_cls}">
+            <div class="cv-next-top">
+                <span class="cv-next-kicker">{kicker_txt}</span>
+                <span class="{pill_cls}">{esc(texto_contagem)}</span>
+            </div>
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+                <span style="font-size:1.08rem;font-weight:800;">{hora_label}</span>
+                {emp_badge_html}
+            </div>
+            <div class="{title_cls}">{titulo_veic}</div>
+            <div class="{sub_cls}">{linha_sub}</div>
+            <div class="cv-card-links-row">
+                <a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 A caminho</a>
+                {maps_html}
+            </div>
+        </div>
+        """
+    )
+
+
+def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
+    hoje = hoje_br()
+    amanha = hoje + timedelta(days=1)
+    hoje_iso = hoje.isoformat()
+
+    por_dia = {}
+    for ag in todos_agendamentos:
+        if ag.get("status") != "Agendada":
+            continue
+        dt_iso = str(ag.get("data_agendamento", ""))[:10]
+        if dt_iso >= hoje_iso:
+            por_dia.setdefault(dt_iso, []).append(ag)
+
+    datas_ordenadas = sorted(por_dia.keys())[:6]
+
+    with st.container(border=True):
+        render_html(
+            """
+            <div class="cv-radar-head">
+                <span class="cv-radar-title">📋 Radar: Próximos Dias</span>
+                <span class="cv-radar-alarm-pill">🔔 Alarmes: 12h, 2h e 30m</span>
+            </div>
+            """
+        )
+        if not datas_ordenadas:
+            st.caption("Nenhum agendamento futuro registrado nos próximos dias.")
+            return
+
+        for idx_r, dt_iso in enumerate(datas_ordenadas):
+            dt_obj = parse_data(dt_iso)
+            lista = sorted(por_dia[dt_iso], key=lambda a: normalizar_hora(a.get("hora_agendamento")))
+
+            tem_vist = any(eh_servico_vistoria(a, mapa_empresas) for a in lista)
+            tem_rast = any(not eh_servico_vistoria(a, mapa_empresas) for a in lista)
+            dots_dia = (" 🟣" if tem_vist else "") + (" 🔴" if tem_rast else "")
+
+            if dt_obj == hoje:
+                nome_dia = f"Hoje ({DIAS_SEMANA_CURTO[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')})"
+            elif dt_obj == amanha:
+                nome_dia = f"Amanhã ({DIAS_SEMANA_CURTO[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')})"
+            else:
+                nome_dia = f"{DIAS_SEMANA_RADAR[dt_obj.weekday()]} ({dt_obj.strftime('%d/%m')})"
+
+            horarios_bolinhas = " • ".join(
+                f"{normalizar_hora(a.get('hora_agendamento'))} {'🟣' if eh_servico_vistoria(a, mapa_empresas) else '🔴'}"
+                for a in lista
+            )
+            primeiro_h = normalizar_hora(lista[0].get("hora_agendamento"))[:2] + "h"
+            rotulo_btn = f"{len(lista)} hoje ›" if dt_obj == hoje else f"{len(lista)} • 1º às {primeiro_h} ›"
+
+            c_info, c_go = st.columns([3.2, 1.35])
+            with c_info:
+                render_html('<span class="cv-radar-row-marker marker-hidden"></span>')
+                render_html(
+                    f'<div class="cv-radar-day-title">{esc(nome_dia)}{dots_dia}</div>'
+                    f'<div class="cv-radar-times">{horarios_bolinhas}</div>'
+                )
+            with c_go:
+                if st.button(rotulo_btn, key=f"radar_ir_{dt_iso}", use_container_width=True):
+                    st.session_state.os_card_aberto_id = None
+                    st.session_state.ag_edit_aberto_id = None
+                    st.session_state.cal_data_selecionada = dt_obj
+                    st.session_state.cal_mes = dt_obj.month
+                    st.session_state.cal_ano = dt_obj.year
+                    if dt_obj == hoje:
+                        st.session_state.agenda_filtro = "Hoje"
+                    elif dt_obj == amanha:
+                        st.session_state.agenda_filtro = "Amanhã"
+                    else:
+                        st.session_state.agenda_filtro = "Calendário"
+                    st.rerun()
+
+            if idx_r < len(datas_ordenadas) - 1:
+                render_html('<div class="cv-radar-divider"></div>')
 
 
 # =========================================================
@@ -3549,7 +3923,6 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict):
     cal_mes = st.session_state.cal_mes
     data_sel = st.session_state.cal_data_selecionada or hoje
 
-    # Mapeia os compromissos do mês por data (🟣 Vistoria / 🔴 Rastreamento)
     prefixo_mes = f"{cal_ano:04d}-{cal_mes:02d}-"
     mapa_dias = {}
     for ag in todos_agendamentos:
@@ -3637,7 +4010,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict):
 
 
 # =========================================================
-# TELA 2: AGENDA (COM CALENDÁRIO VISUAL + GOOGLE AGENDA)
+# TELA 2: AGENDA (RADAR + CALENDÁRIO VISUAL + GOOGLE AGENDA)
 # =========================================================
 def tela_agenda():
     mostrar_aviso_pendente()
@@ -3803,7 +4176,7 @@ def tela_agenda():
                                     st.session_state.agenda_filtro = "Amanhã"
                                 else:
                                     st.session_state.agenda_filtro = "Calendário"
-                                st.session_state.aviso_sucesso = f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt} e enviado ao Google Agenda!"
+                                st.session_state.aviso_sucesso = f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt} com alarmes (12h, 2h e 30m) no Google Agenda!"
                                 if err_g:
                                     st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
                                 st.rerun()
@@ -3820,13 +4193,15 @@ def tela_agenda():
             render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="ag_atraso", ponto_base=ponto_base, dist_info=dists_atraso.get(ag["id"]), mostrar_data=True)
         return
 
-    if st.session_state.agenda_filtro == "Calendário":
+    if st.session_state.agenda_filtro == "Hoje":
+        render_destaque_proximo_atendimento(todos_agendamentos, mapa_empresas, ponto_base)
+        render_radar_proximos_dias(todos_agendamentos, mapa_empresas)
+        data_ref = hoje
+    elif st.session_state.agenda_filtro == "Calendário":
         render_calendario_mensal(todos_agendamentos, mapa_empresas)
         data_ref = st.session_state.cal_data_selecionada or hoje
-    elif st.session_state.agenda_filtro == "Amanhã":
-        data_ref = amanha
     else:
-        data_ref = hoje
+        data_ref = amanha
 
     ags_do_dia = sorted(
         [ag for ag in todos_agendamentos if str(ag.get("data_agendamento", ""))[:10] == data_ref.isoformat()],
