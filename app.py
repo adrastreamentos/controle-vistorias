@@ -238,6 +238,7 @@ DEFAULTS_SESSAO = {
     "cal_mes": hoje_br().month,
     "cal_ano": hoje_br().year,
     "cal_data_selecionada": hoje_br(),
+    "cal_filtro_emp": None,
     "form_emp_ver": 0,
     "form_ag_ver": 0,
     "form_os_ver": 0,
@@ -457,6 +458,22 @@ def aplicar_tema(modo: str):
             border-color: var(--border) !important;
             border-radius: 16px !important;
             box-shadow: var(--shadow) !important;
+        }}
+        [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-emp-card-purple) {{
+            background-color: var(--surface-soft) !important;
+            border: 1px solid var(--border) !important;
+            border-left: 5px solid var(--purple) !important;
+            border-radius: 13px !important;
+            box-shadow: none !important;
+            margin-bottom: 6px !important;
+        }}
+        [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-emp-card-red) {{
+            background-color: var(--surface-soft) !important;
+            border: 1px solid var(--border) !important;
+            border-left: 5px solid var(--red) !important;
+            border-radius: 13px !important;
+            box-shadow: none !important;
+            margin-bottom: 6px !important;
         }}
 
         [data-baseweb="input"],
@@ -739,7 +756,7 @@ def aplicar_tema(modo: str):
             color: var(--text) !important;
         }}
 
-        /* RESUMO POR EMPRESA (GAVETA NA AGENDA) */
+        /* RESUMO POR EMPRESA (GAVETA COM BOTÕES CLICÁVEIS) */
         .cv-emp-summary-pills {{
             display: flex;
             flex-wrap: wrap;
@@ -779,28 +796,12 @@ def aplicar_tema(modo: str):
             text-align: center;
             white-space: nowrap;
         }}
-        .cv-emp-mini-card {{
-            background: var(--surface-soft);
-            border: 1px solid var(--border);
-            border-left: 5px solid var(--purple);
-            border-radius: 13px;
-            padding: 11px 12px;
-            margin-bottom: 8px;
-        }}
-        .cv-emp-mini-card-red {{
-            background: var(--surface-soft);
-            border: 1px solid var(--border);
-            border-left: 5px solid var(--red);
-            border-radius: 13px;
-            padding: 11px 12px;
-            margin-bottom: 8px;
-        }}
         .cv-emp-mini-head {{
             display: flex;
             justify-content: space-between;
             align-items: center;
             gap: 8px;
-            margin-bottom: 4px;
+            margin-bottom: 3px;
         }}
         .cv-emp-mini-total {{
             font-weight: 800;
@@ -812,40 +813,117 @@ def aplicar_tema(modo: str):
             font-size: 0.78rem;
             color: var(--muted);
             font-weight: 600;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
         }}
-        .cv-emp-stat-grid {{
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 6px;
+
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: stretch !important;
+            gap: 6px !important;
+            margin-top: 2px !important;
         }}
-        .cv-emp-stat-tile {{
-            border-radius: 10px;
-            padding: 7px 4px;
-            text-align: center;
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div[data-testid="column"] {{
+            flex: 1 1 0% !important;
+            min-width: 0 !important;
+            width: auto !important;
+            padding: 0 !important;
         }}
-        .cv-emp-stat-week {{
-            background: var(--purple-soft-bg);
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button {{
+            border-radius: 10px !important;
+            padding: 6px 3px !important;
+            min-height: 50px !important;
+            height: 50px !important;
+            border: none !important;
+            box-shadow: none !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button p {{
+            font-size: 1.02rem !important;
+            font-weight: 800 !important;
+            line-height: 1.25 !important;
+            white-space: pre-line !important;
+            text-align: center !important;
+            margin: 0 !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button p::first-line {{
+            font-size: 0.68rem !important;
+            font-weight: 700 !important;
+            line-height: 1.3 !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(1) button {{
+            background-color: var(--purple-soft-bg) !important;
+            color: var(--purple-soft-text) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(1) button p {{
+            color: var(--purple-soft-text) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(2) button {{
+            background-color: var(--slate-tile-bg) !important;
+            color: var(--slate-tile-text) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(2) button p {{
+            color: var(--slate-tile-text) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(3) button {{
+            background-color: var(--green-badge-bg) !important;
+            color: var(--green-badge-text) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(3) button p {{
+            color: var(--green-badge-text) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button:disabled {{
+            opacity: 0.50 !important;
+        }}
+
+        /* FAIXA DE FILTRO ATIVO NO CALENDÁRIO */
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            gap: 8px !important;
+            background-color: var(--purple-soft-bg) !important;
+            border: 1.5px solid var(--purple-soft-border) !important;
+            border-radius: 13px !important;
+            padding: 8px 10px !important;
+            margin-bottom: 8px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) > div[data-testid="column"] {{
+            min-width: 0 !important;
+            width: auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) > div:nth-child(1) {{
+            flex: 1 1 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) > div:nth-child(2) {{
+            flex: 0 0 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) button {{
+            border-radius: 999px !important;
+            min-height: 32px !important;
+            padding: 3px 12px !important;
+            background-color: var(--surface) !important;
+            border: 1px solid var(--purple-soft-border) !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) button p {{
+            font-size: 0.76rem !important;
+            font-weight: 700 !important;
+            color: var(--purple-soft-text) !important;
+        }}
+        .cv-cal-filter-text {{
             color: var(--purple-soft-text);
-        }}
-        .cv-emp-stat-next {{
-            background: var(--slate-tile-bg);
-            color: var(--slate-tile-text);
-        }}
-        .cv-emp-stat-done {{
-            background: var(--green-badge-bg);
-            color: var(--green-badge-text);
-        }}
-        .cv-emp-stat-lbl {{
-            font-size: 0.69rem;
-            font-weight: 700;
-            line-height: 1.15;
-            margin-bottom: 2px;
-        }}
-        .cv-emp-stat-num {{
-            font-size: 1.08rem;
+            font-size: 0.84rem;
             font-weight: 800;
-            line-height: 1.1;
+            line-height: 1.25;
+        }}
+        .cv-cal-filter-sub {{
+            color: var(--purple-soft-text);
+            opacity: 0.85;
+            font-size: 0.74rem;
+            font-weight: 600;
         }}
 
         /* CALENDÁRIO VISUAL MENSAL (GRADE 7 COLUNAS SEMPRE LADO A LADO) */
@@ -901,6 +979,20 @@ def aplicar_tema(modo: str):
         div[data-testid="stElementContainer"]:has(.marker-cal-today) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-cal-today) + div.element-container button p {{
             color: var(--purple-soft-text) !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-faded) + div[data-testid="stElementContainer"] button,
+        div.element-container:has(.marker-cal-faded) + div.element-container button {{
+            opacity: 0.46 !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-match-red) + div[data-testid="stElementContainer"] button,
+        div.element-container:has(.marker-cal-match-red) + div.element-container button {{
+            background-color: var(--red) !important;
+            border: 1px solid var(--red) !important;
+            color: #FFFFFF !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-match-red) + div[data-testid="stElementContainer"] button p,
+        div.element-container:has(.marker-cal-match-red) + div.element-container button p {{
+            color: #FFFFFF !important;
         }}
         .cv-cal-wk {{
             text-align: center;
@@ -1131,6 +1223,17 @@ def aplicar_tema(modo: str):
             }}
             div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button p {{
                 font-size: 0.69rem !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button {{
+                min-height: 46px !important;
+                height: 46px !important;
+                padding: 4px 2px !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button p {{
+                font-size: 0.94rem !important;
+            }}
+            div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button p::first-line {{
+                font-size: 0.61rem !important;
             }}
             div[data-testid="stHorizontalBlock"]:has(.cv-cal-row-marker) {{
                 gap: 3px !important;
@@ -3364,7 +3467,11 @@ def render_card_agendamento(
     elif ponto_base and endereco_cli and not concluida:
         dist_badge_html = '<span class="cv-badge-amber">⚠️ Endereço não localizado</span>'
 
-    topo_tempo = f"📅 {fmt_data_br(ag.get('data_agendamento'))} • {esc(ag.get('hora_agendamento', ''))}" if mostrar_data else f"{esc(ag.get('hora_agendamento', ''))}"
+    if mostrar_data:
+        dt_ag_obj = parse_data(ag.get("data_agendamento"))
+        topo_tempo = f"📅 {DIAS_SEMANA_CURTO[dt_ag_obj.weekday()]} {dt_ag_obj.strftime('%d/%m')} • {esc(ag.get('hora_agendamento', ''))}"
+    else:
+        topo_tempo = f"{esc(ag.get('hora_agendamento', ''))}"
 
     if concluida:
         card_cls, title_cls, sub_cls = "cv-card-green", "cv-card-green-title", "cv-card-green-sub"
@@ -4025,6 +4132,7 @@ def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
                 if st.button(rotulo_btn, key=f"radar_ir_{dt_iso}", use_container_width=True):
                     st.session_state.os_card_aberto_id = None
                     st.session_state.ag_edit_aberto_id = None
+                    st.session_state.cal_filtro_emp = None
                     st.session_state.cal_data_selecionada = dt_obj
                     st.session_state.cal_mes = dt_obj.month
                     st.session_state.cal_ano = dt_obj.year
@@ -4041,11 +4149,13 @@ def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
 
 
 def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
-    """Gaveta retrátil na aba Agenda mostrando o resumo semanal e mensal por empresa."""
+    """Gaveta retrátil na aba Agenda com botões clicáveis por empresa que filtram o Calendário."""
     hoje = hoje_br()
     inicio_sem = hoje - timedelta(days=hoje.weekday())
+    sab_sem = inicio_sem + timedelta(days=5)
     fim_sem = inicio_sem + timedelta(days=6)
     inicio_prox_sem = fim_sem + timedelta(days=1)
+    sab_prox_sem = inicio_prox_sem + timedelta(days=5)
     fim_prox_sem = inicio_prox_sem + timedelta(days=6)
 
     vistorias_mes = carregar_vistorias(hoje.year, hoje.month)
@@ -4058,6 +4168,9 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
                 "esta_sem": 0,
                 "prox_sem": 0,
                 "concluidas": 0,
+                "datas_sem": [],
+                "datas_prox": [],
+                "datas_concl": [],
                 "tipos_pend": {},
                 "tipos_concl": {},
                 "eh_rast": eh_rast,
@@ -4083,8 +4196,10 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
         st_e = _garantir_emp(emp_nome, eh_rast)
         if na_sem:
             st_e["esta_sem"] += 1
+            st_e["datas_sem"].append(dt_iso)
         else:
             st_e["prox_sem"] += 1
+            st_e["datas_prox"].append(dt_iso)
 
         tipo_lbl = (ag.get("tipo_servico") or "").strip()
         if not tipo_lbl:
@@ -4097,6 +4212,9 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
         eh_rast = not eh_servico_vistoria(v, mapa_empresas)
         st_e = _garantir_emp(emp_nome, eh_rast)
         st_e["concluidas"] += 1
+        dt_v = str(v.get("data_vistoria", ""))[:10]
+        if dt_v:
+            st_e["datas_concl"].append(dt_v)
         tipo_raw = str(v.get("tipo_vistoria") or "").split("(")[0].strip()
         tipo_lbl = tipo_raw or ("Rastreamento" if eh_rast else "Vistoria")
         st_e["tipos_concl"][tipo_lbl] = st_e["tipos_concl"].get(tipo_lbl, 0) + 1
@@ -4110,9 +4228,10 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
     with st.expander(titulo_gaveta, expanded=False):
         render_html('<span class="cv-emp-summary-marker marker-hidden"></span>')
         st.caption(
-            f"Esta semana ({inicio_sem.strftime('%d/%m')} a {fim_sem.strftime('%d/%m')}), "
-            f"próxima semana ({inicio_prox_sem.strftime('%d/%m')} a {fim_prox_sem.strftime('%d/%m')}) "
-            f"e concluídas em {MESES_PT[hoje.month]}."
+            f"Toque nos bloquinhos abaixo para abrir o Calendário filtrado — "
+            f"Esta semana ({inicio_sem.strftime('%d/%m')} a {sab_sem.strftime('%d/%m')}), "
+            f"próxima ({inicio_prox_sem.strftime('%d/%m')} a {sab_prox_sem.strftime('%d/%m')}) "
+            f"e concluídas de {MESES_PT[hoje.month]}."
         )
 
         if not stats:
@@ -4134,11 +4253,32 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             key=lambda kv: (-(kv[1]["esta_sem"] + kv[1]["prox_sem"]), -(kv[1]["esta_sem"] + kv[1]["prox_sem"] + kv[1]["concluidas"]), kv[0].lower()),
         )
 
-        blocos_html = []
-        for emp_nome, d in empresas_ord:
+        def _abrir_cal_filtrado(emp_alvo: str, tipo_f: str, ini_d: date, fim_d: date, rotulo_f: str, datas_lista: list, eh_rast_f: bool):
+            alvo_dt = parse_data(min(datas_lista)) if datas_lista else ini_d
+            st.session_state.os_card_aberto_id = None
+            st.session_state.ag_edit_aberto_id = None
+            st.session_state.os_concl_aberto_id = None
+            st.session_state.agenda_filtro = "Calendário"
+            st.session_state.cal_mes = alvo_dt.month
+            st.session_state.cal_ano = alvo_dt.year
+            st.session_state.cal_data_selecionada = alvo_dt
+            st.session_state.cal_filtro_emp = {
+                "empresa": emp_alvo,
+                "tipo": tipo_f,
+                "inicio": ini_d.isoformat(),
+                "fim": fim_d.isoformat(),
+                "ano": hoje.year,
+                "mes": hoje.month,
+                "rotulo": rotulo_f,
+                "eh_rast": eh_rast_f,
+                "dia_foco": None,
+            }
+            st.rerun()
+
+        for idx_emp, (emp_nome, d) in enumerate(empresas_ord):
             total_emp = d["esta_sem"] + d["prox_sem"] + d["concluidas"]
             badge_cls = "cv-badge-red" if d["eh_rast"] else "cv-badge-purple"
-            card_cls = "cv-emp-mini-card-red" if d["eh_rast"] else "cv-emp-mini-card"
+            marker_card = "cv-emp-card-red" if d["eh_rast"] else "cv-emp-card-purple"
             emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
 
             if d["tipos_pend"]:
@@ -4156,58 +4296,159 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             else:
                 linha_tipos = "Sem atendimentos no período"
 
-            blocos_html.append(
-                f"""
-                <div class="{card_cls}">
+            with st.container(border=True):
+                render_html(
+                    f"""
+                    <span class="{marker_card} marker-hidden"></span>
                     <div class="cv-emp-mini-head">
                         <div>{emp_badge_html}</div>
                         <span class="cv-emp-mini-total">Total: {total_emp}</span>
                     </div>
                     <div class="cv-emp-mini-types">{linha_tipos}</div>
-                    <div class="cv-emp-stat-grid">
-                        <div class="cv-emp-stat-tile cv-emp-stat-week">
-                            <div class="cv-emp-stat-lbl">📅 Esta semana</div>
-                            <div class="cv-emp-stat-num">{d['esta_sem']}</div>
-                        </div>
-                        <div class="cv-emp-stat-tile cv-emp-stat-next">
-                            <div class="cv-emp-stat-lbl">📆 Próxima sem.</div>
-                            <div class="cv-emp-stat-num">{d['prox_sem']}</div>
-                        </div>
-                        <div class="cv-emp-stat-tile cv-emp-stat-done">
-                            <div class="cv-emp-stat-lbl">✅ Concluídas</div>
-                            <div class="cv-emp-stat-num">{d['concluidas']}</div>
-                        </div>
-                    </div>
-                </div>
-                """
-            )
+                    """
+                )
 
-        render_html("".join(blocos_html))
+                b_sem, b_prox, b_conc = st.columns(3)
+                with b_sem:
+                    render_html('<span class="cv-emp-stat-row-marker marker-hidden"></span>')
+                    if st.button(
+                        f"📅 Esta semana\n{d['esta_sem']}",
+                        key=f"emp_stat_sem_{idx_emp}",
+                        disabled=(d["esta_sem"] == 0),
+                        help=f"Ver dias de {emp_nome} nesta semana no Calendário",
+                        use_container_width=True,
+                    ):
+                        _abrir_cal_filtrado(
+                            emp_nome,
+                            "esta_semana",
+                            inicio_sem,
+                            fim_sem,
+                            f"Esta semana ({inicio_sem.strftime('%d/%m')} a {sab_sem.strftime('%d/%m')})",
+                            d["datas_sem"],
+                            d["eh_rast"],
+                        )
+                with b_prox:
+                    if st.button(
+                        f"📆 Próxima sem.\n{d['prox_sem']}",
+                        key=f"emp_stat_prox_{idx_emp}",
+                        disabled=(d["prox_sem"] == 0),
+                        help=f"Ver dias de {emp_nome} na próxima semana no Calendário",
+                        use_container_width=True,
+                    ):
+                        _abrir_cal_filtrado(
+                            emp_nome,
+                            "prox_semana",
+                            inicio_prox_sem,
+                            fim_prox_sem,
+                            f"Próxima semana ({inicio_prox_sem.strftime('%d/%m')} a {sab_prox_sem.strftime('%d/%m')})",
+                            d["datas_prox"],
+                            d["eh_rast"],
+                        )
+                with b_conc:
+                    if st.button(
+                        f"✅ Concluídas\n{d['concluidas']}",
+                        key=f"emp_stat_conc_{idx_emp}",
+                        disabled=(d["concluidas"] == 0),
+                        help=f"Ver serviços concluídos de {emp_nome} em {MESES_PT[hoje.month]}",
+                        use_container_width=True,
+                    ):
+                        ini_mes = date(hoje.year, hoje.month, 1)
+                        ultimo_dia = calendar.monthrange(hoje.year, hoje.month)[1]
+                        fim_mes = date(hoje.year, hoje.month, ultimo_dia)
+                        _abrir_cal_filtrado(
+                            emp_nome,
+                            "concluidas",
+                            ini_mes,
+                            fim_mes,
+                            f"Concluídas em {MESES_PT[hoje.month]}/{hoje.year}",
+                            d["datas_concl"],
+                            d["eh_rast"],
+                        )
 
 
 # =========================================================
-# CALENDÁRIO VISUAL MENSAL (VISTORIA 🟣 / RASTREAMENTO 🔴)
+# CALENDÁRIO VISUAL MENSAL (COM SUPORTE A FILTRO POR EMPRESA)
 # =========================================================
-def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict):
+def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filtro_emp: dict = None):
     hoje = hoje_br()
     cal_ano = st.session_state.cal_ano
     cal_mes = st.session_state.cal_mes
     data_sel = st.session_state.cal_data_selecionada or hoje
-
     prefixo_mes = f"{cal_ano:04d}-{cal_mes:02d}-"
+
+    datas_filtradas = set()
     mapa_dias = {}
-    for ag in todos_agendamentos:
-        if ag.get("status") == "Frustrada":
-            continue
-        dt_str = str(ag.get("data_agendamento", ""))[:10]
-        if not dt_str.startswith(prefixo_mes):
-            continue
-        info_d = mapa_dias.setdefault(dt_str, {"vist": False, "rast": False, "qtd": 0})
-        if eh_servico_vistoria(ag, mapa_empresas):
-            info_d["vist"] = True
+
+    if filtro_emp:
+        f_emp = filtro_emp["empresa"]
+        f_tipo = filtro_emp["tipo"]
+        f_ini = filtro_emp["inicio"]
+        f_fim = filtro_emp["fim"]
+        f_eh_rast = bool(filtro_emp.get("eh_rast"))
+        f_dia_foco = filtro_emp.get("dia_foco")
+
+        if f_tipo == "concluidas":
+            vists_f = carregar_vistorias(filtro_emp.get("ano", hoje.year), filtro_emp.get("mes", hoje.month))
+            for v in vists_f:
+                if (v.get("empresa_nome") or "Sem empresa").strip() != f_emp:
+                    continue
+                dt_str = str(v.get("data_vistoria", ""))[:10]
+                if not dt_str:
+                    continue
+                datas_filtradas.add(dt_str)
+                if dt_str.startswith(prefixo_mes):
+                    info_d = mapa_dias.setdefault(dt_str, {"vist": False, "rast": False, "qtd": 0})
+                    if eh_servico_vistoria(v, mapa_empresas):
+                        info_d["vist"] = True
+                    else:
+                        info_d["rast"] = True
+                    info_d["qtd"] += 1
         else:
-            info_d["rast"] = True
-        info_d["qtd"] += 1
+            for ag in todos_agendamentos:
+                if ag.get("status") != "Agendada":
+                    continue
+                if (ag.get("empresa_nome") or "Sem empresa").strip() != f_emp:
+                    continue
+                dt_str = str(ag.get("data_agendamento", ""))[:10]
+                if not (f_ini <= dt_str <= f_fim):
+                    continue
+                datas_filtradas.add(dt_str)
+                if dt_str.startswith(prefixo_mes):
+                    info_d = mapa_dias.setdefault(dt_str, {"vist": False, "rast": False, "qtd": 0})
+                    if eh_servico_vistoria(ag, mapa_empresas):
+                        info_d["vist"] = True
+                    else:
+                        info_d["rast"] = True
+                    info_d["qtd"] += 1
+
+        # Faixa de filtro ativo no topo do calendário
+        cf1, cf2 = st.columns([3.4, 1.1])
+        with cf1:
+            render_html('<span class="cv-cal-filter-row-marker marker-hidden"></span>')
+            foco_txt = f" • Dia {fmt_data_curta(f_dia_foco)}" if f_dia_foco else ""
+            render_html(
+                f'<div class="cv-cal-filter-text">🔍 {esc(f_emp)}</div>'
+                f'<div class="cv-cal-filter-sub">{esc(filtro_emp.get("rotulo", ""))}{foco_txt}</div>'
+            )
+        with cf2:
+            if st.button("✕ Limpar", key="btn_limpar_filtro_cal", use_container_width=True):
+                st.session_state.cal_filtro_emp = None
+                st.rerun()
+    else:
+        f_eh_rast = False
+        f_dia_foco = None
+        for ag in todos_agendamentos:
+            if ag.get("status") == "Frustrada":
+                continue
+            dt_str = str(ag.get("data_agendamento", ""))[:10]
+            if not dt_str.startswith(prefixo_mes):
+                continue
+            info_d = mapa_dias.setdefault(dt_str, {"vist": False, "rast": False, "qtd": 0})
+            if eh_servico_vistoria(ag, mapa_empresas):
+                info_d["vist"] = True
+            else:
+                info_d["rast"] = True
+            info_d["qtd"] += 1
 
     with st.container(border=True):
         m1, m2, m3 = st.columns([0.8, 3.4, 0.8])
@@ -4249,34 +4490,52 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict):
                         render_html('<div class="cv-cal-empty"></div>')
                     else:
                         dt_dia = date(cal_ano, cal_mes, dia_num)
+                        dt_iso = dt_dia.isoformat()
                         eh_domingo = idx_col == 6
-                        eh_selecionado = dt_dia == data_sel
                         eh_hoje = dt_dia == hoje
-                        info_d = mapa_dias.get(dt_dia.isoformat(), {"vist": False, "rast": False, "qtd": 0})
+                        info_d = mapa_dias.get(dt_iso, {"vist": False, "rast": False, "qtd": 0})
                         dots = ("🟣" if info_d["vist"] else "") + ("🔴" if info_d["rast"] else "")
                         if not dots:
                             dots = "\u00A0"
                         rotulo_dia = f"{dia_num}\n{dots}"
 
-                        if eh_hoje and not eh_selecionado and not eh_domingo:
-                            render_html('<span class="marker-cal-today marker-hidden"></span>')
+                        if filtro_emp:
+                            eh_match = dt_iso in datas_filtradas
+                            destacar_foco = eh_match and (not f_dia_foco or f_dia_foco == dt_iso)
+                            btn_tipo = "primary" if destacar_foco else "secondary"
+                            if destacar_foco and f_eh_rast:
+                                render_html('<span class="marker-cal-match-red marker-hidden"></span>')
+                            elif (not eh_match) and (not eh_domingo):
+                                render_html('<span class="marker-cal-faded marker-hidden"></span>')
+                        else:
+                            eh_selecionado = dt_dia == data_sel
+                            btn_tipo = "primary" if eh_selecionado else "secondary"
+                            if eh_hoje and not eh_selecionado and not eh_domingo:
+                                render_html('<span class="marker-cal-today marker-hidden"></span>')
 
                         dica_dia = (
                             "Domingo (sem expediente)"
                             if eh_domingo
-                            else (f"{info_d['qtd']} agendamento(s) em {dt_dia.strftime('%d/%m')}" if info_d["qtd"] else f"Dia livre ({dt_dia.strftime('%d/%m')})")
+                            else (f"{info_d['qtd']} atendimento(s) em {dt_dia.strftime('%d/%m')}" if info_d["qtd"] else f"Dia livre ({dt_dia.strftime('%d/%m')})")
                         )
                         if st.button(
                             rotulo_dia,
                             key=f"cal_d_{cal_ano}_{cal_mes}_{idx_sem}_{dia_num}",
-                            type="primary" if eh_selecionado else "secondary",
+                            type=btn_tipo,
                             disabled=eh_domingo,
                             help=dica_dia,
                             use_container_width=True,
                         ):
-                            st.session_state.cal_data_selecionada = dt_dia
                             st.session_state.os_card_aberto_id = None
                             st.session_state.ag_edit_aberto_id = None
+                            st.session_state.os_concl_aberto_id = None
+                            st.session_state.cal_data_selecionada = dt_dia
+                            if filtro_emp:
+                                if dt_iso in datas_filtradas:
+                                    novo_foco = None if filtro_emp.get("dia_foco") == dt_iso else dt_iso
+                                    st.session_state.cal_filtro_emp["dia_foco"] = novo_foco
+                                else:
+                                    st.session_state.cal_filtro_emp = None
                             st.rerun()
 
 
@@ -4315,8 +4574,10 @@ def tela_agenda():
                 render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
             if st.button(label_f, key=f"flt_{chave_f}", type="primary" if st.session_state.agenda_filtro == chave_f else "secondary", use_container_width=True):
                 st.session_state.agenda_filtro = chave_f
+                st.session_state.cal_filtro_emp = None
                 st.session_state.os_card_aberto_id = None
                 st.session_state.ag_edit_aberto_id = None
+                st.session_state.os_concl_aberto_id = None
                 if chave_f == "Hoje":
                     st.session_state.cal_data_selecionada = hoje
                     st.session_state.cal_mes = hoje.month
@@ -4438,6 +4699,7 @@ def tela_agenda():
                                 limpar_cache_agendamentos()
                                 st.session_state.form_ag_ver += 1
                                 st.session_state.mostrar_novo_ag = False
+                                st.session_state.cal_filtro_emp = None
                                 st.session_state.cal_data_selecionada = data_ag
                                 st.session_state.cal_mes = data_ag.month
                                 st.session_state.cal_ano = data_ag.year
@@ -4464,14 +4726,78 @@ def tela_agenda():
             render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="ag_atraso", ponto_base=ponto_base, dist_info=dists_atraso.get(ag["id"]), mostrar_data=True)
         return
 
-    if st.session_state.agenda_filtro == "Hoje":
+    if st.session_state.agenda_filtro == "Calendário":
+        filtro_emp = st.session_state.get("cal_filtro_emp")
+        render_calendario_mensal(todos_agendamentos, mapa_empresas, filtro_emp=filtro_emp)
+
+        if filtro_emp:
+            f_emp = filtro_emp["empresa"]
+            f_tipo = filtro_emp["tipo"]
+            f_ini = filtro_emp["inicio"]
+            f_fim = filtro_emp["fim"]
+            f_rot = filtro_emp.get("rotulo", "")
+            f_dia_foco = filtro_emp.get("dia_foco")
+            sufixo_foco = f" • Dia {fmt_data_curta(f_dia_foco)}" if f_dia_foco else ""
+
+            if f_tipo == "concluidas":
+                vists_mes = carregar_vistorias(filtro_emp.get("ano", hoje.year), filtro_emp.get("mes", hoje.month))
+                vists_f = [
+                    v for v in vists_mes
+                    if (v.get("empresa_nome") or "Sem empresa").strip() == f_emp
+                    and (not f_dia_foco or str(v.get("data_vistoria", ""))[:10] == f_dia_foco)
+                ]
+                render_html(
+                    f'<div class="cv-day-summary-slim">✅ {esc(f_emp)} • {len(vists_f)} concluída(s) ({esc(f_rot)}){sufixo_foco}</div>'
+                )
+                if not vists_f:
+                    st.info("Nenhum serviço concluído encontrado para este filtro.")
+                else:
+                    mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(todos_agendamentos)
+                    for v in vists_f:
+                        _render_card_os_concluida(
+                            v,
+                            mapa_empresas,
+                            nomes_empresas,
+                            prefixo="cal_emp_conc",
+                            mapa_wa_id=mapa_wa_id,
+                            mapa_wa_placa=mapa_wa_placa,
+                        )
+            else:
+                ags_f = sorted(
+                    [
+                        ag for ag in todos_agendamentos
+                        if ag.get("status") == "Agendada"
+                        and (ag.get("empresa_nome") or "Sem empresa").strip() == f_emp
+                        and f_ini <= str(ag.get("data_agendamento", ""))[:10] <= f_fim
+                        and (not f_dia_foco or str(ag.get("data_agendamento", ""))[:10] == f_dia_foco)
+                    ],
+                    key=lambda x: (str(x.get("data_agendamento", ""))[:10], normalizar_hora(x.get("hora_agendamento"))),
+                )
+                render_html(
+                    f'<div class="cv-day-summary-slim">📋 {esc(f_emp)} • {len(ags_f)} agendamento(s) ({esc(f_rot)}){sufixo_foco}</div>'
+                )
+                if not ags_f:
+                    st.info("Nenhum agendamento encontrado para este filtro.")
+                else:
+                    dists_f = calcular_distancias_em_lote(ponto_base, ags_f)
+                    for ag in ags_f:
+                        render_card_agendamento(
+                            ag,
+                            mapa_empresas,
+                            nomes_empresas,
+                            prefixo="cal_emp_flt",
+                            ponto_base=ponto_base,
+                            dist_info=dists_f.get(ag["id"]),
+                            mostrar_data=True,
+                        )
+            return
+
+        data_ref = st.session_state.cal_data_selecionada or hoje
+    elif st.session_state.agenda_filtro == "Hoje":
         render_destaque_proximo_atendimento(todos_agendamentos, mapa_empresas, ponto_base)
         render_radar_proximos_dias(todos_agendamentos, mapa_empresas)
         render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
         data_ref = hoje
-    elif st.session_state.agenda_filtro == "Calendário":
-        render_calendario_mensal(todos_agendamentos, mapa_empresas)
-        data_ref = st.session_state.cal_data_selecionada or hoje
     else:
         data_ref = amanha
 
