@@ -268,7 +268,7 @@ def fechar_paineis_abertos():
 
 
 # =========================================================
-# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + RADAR + CALENDÁRIO
+# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + RADAR + RESUMO
 # =========================================================
 def aplicar_tema(modo: str):
     if modo == "escuro":
@@ -306,6 +306,10 @@ def aplicar_tema(modo: str):
             "next_card_border": "#D97706",
             "next_pill_bg": "#452A0C",
             "next_pill_text": "#FCD34D",
+            "slate_tile_bg": "#1E293B",
+            "slate_tile_text": "#CBD5E1",
+            "total_pill_bg": "#374151",
+            "total_pill_text": "#F9FAFB",
             "sec_btn_bg": "#222634",
             "sec_btn_text": "#E5E7EB",
             "sec_btn_border": "#363C52",
@@ -350,6 +354,10 @@ def aplicar_tema(modo: str):
             "next_card_border": "#D97706",
             "next_pill_bg": "#FDE68A",
             "next_pill_text": "#92400E",
+            "slate_tile_bg": "#E2E8F0",
+            "slate_tile_text": "#334155",
+            "total_pill_bg": "#374151",
+            "total_pill_text": "#FFFFFF",
             "sec_btn_bg": "#FFFFFF",
             "sec_btn_text": "#374151",
             "sec_btn_border": "#D1D5DB",
@@ -397,6 +405,10 @@ def aplicar_tema(modo: str):
             --next-card-border: {cores['next_card_border']};
             --next-pill-bg: {cores['next_pill_bg']};
             --next-pill-text: {cores['next_pill_text']};
+            --slate-tile-bg: {cores['slate_tile_bg']};
+            --slate-tile-text: {cores['slate_tile_text']};
+            --total-pill-bg: {cores['total_pill_bg']};
+            --total-pill-text: {cores['total_pill_text']};
             --sec-btn-bg: {cores['sec_btn_bg']};
             --sec-btn-text: {cores['sec_btn_text']};
             --sec-btn-border: {cores['sec_btn_border']};
@@ -475,6 +487,11 @@ def aplicar_tema(modo: str):
         }}
         [data-testid="stExpander"]:has(.cv-route-inner-marker) {{
             border-left: 5px solid var(--green) !important;
+            border-radius: 14px !important;
+            margin-bottom: 10px !important;
+        }}
+        [data-testid="stExpander"]:has(.cv-emp-summary-marker) {{
+            border-left: 5px solid var(--purple) !important;
             border-radius: 14px !important;
             margin-bottom: 10px !important;
         }}
@@ -720,6 +737,115 @@ def aplicar_tema(modo: str):
             font-size: 0.75rem !important;
             font-weight: 700 !important;
             color: var(--text) !important;
+        }}
+
+        /* RESUMO POR EMPRESA (GAVETA NA AGENDA) */
+        .cv-emp-summary-pills {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 10px;
+        }}
+        .cv-emp-pill-todo {{
+            background: var(--purple-soft-bg);
+            color: var(--purple-soft-text);
+            font-weight: 800;
+            font-size: 0.78rem;
+            padding: 5px 11px;
+            border-radius: 10px;
+            flex: 1;
+            text-align: center;
+            white-space: nowrap;
+        }}
+        .cv-emp-pill-done {{
+            background: var(--green-badge-bg);
+            color: var(--green-badge-text);
+            font-weight: 800;
+            font-size: 0.78rem;
+            padding: 5px 11px;
+            border-radius: 10px;
+            flex: 1;
+            text-align: center;
+            white-space: nowrap;
+        }}
+        .cv-emp-pill-total {{
+            background: var(--total-pill-bg);
+            color: var(--total-pill-text);
+            font-weight: 800;
+            font-size: 0.78rem;
+            padding: 5px 11px;
+            border-radius: 10px;
+            flex: 1;
+            text-align: center;
+            white-space: nowrap;
+        }}
+        .cv-emp-mini-card {{
+            background: var(--surface-soft);
+            border: 1px solid var(--border);
+            border-left: 5px solid var(--purple);
+            border-radius: 13px;
+            padding: 11px 12px;
+            margin-bottom: 8px;
+        }}
+        .cv-emp-mini-card-red {{
+            background: var(--surface-soft);
+            border: 1px solid var(--border);
+            border-left: 5px solid var(--red);
+            border-radius: 13px;
+            padding: 11px 12px;
+            margin-bottom: 8px;
+        }}
+        .cv-emp-mini-head {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 4px;
+        }}
+        .cv-emp-mini-total {{
+            font-weight: 800;
+            font-size: 0.92rem;
+            color: var(--text);
+            white-space: nowrap;
+        }}
+        .cv-emp-mini-types {{
+            font-size: 0.78rem;
+            color: var(--muted);
+            font-weight: 600;
+            margin-bottom: 8px;
+        }}
+        .cv-emp-stat-grid {{
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }}
+        .cv-emp-stat-tile {{
+            border-radius: 10px;
+            padding: 7px 4px;
+            text-align: center;
+        }}
+        .cv-emp-stat-week {{
+            background: var(--purple-soft-bg);
+            color: var(--purple-soft-text);
+        }}
+        .cv-emp-stat-next {{
+            background: var(--slate-tile-bg);
+            color: var(--slate-tile-text);
+        }}
+        .cv-emp-stat-done {{
+            background: var(--green-badge-bg);
+            color: var(--green-badge-text);
+        }}
+        .cv-emp-stat-lbl {{
+            font-size: 0.69rem;
+            font-weight: 700;
+            line-height: 1.15;
+            margin-bottom: 2px;
+        }}
+        .cv-emp-stat-num {{
+            font-size: 1.08rem;
+            font-weight: 800;
+            line-height: 1.1;
         }}
 
         /* CALENDÁRIO VISUAL MENSAL (GRADE 7 COLUNAS SEMPRE LADO A LADO) */
@@ -3735,7 +3861,7 @@ def tela_perfil():
 
 
 # =========================================================
-# RADAR: PRÓXIMO ATENDIMENTO + PRÓXIMOS DIAS
+# RADAR: PRÓXIMO ATENDIMENTO + PRÓXIMOS DIAS + RESUMO EMPRESAS
 # =========================================================
 def _formatar_contagem_regressiva(dt_ag: datetime, agora: datetime):
     diff_min = int((dt_ag - agora).total_seconds() // 60)
@@ -3914,6 +4040,151 @@ def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
                 render_html('<div class="cv-radar-divider"></div>')
 
 
+def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
+    """Gaveta retrátil na aba Agenda mostrando o resumo semanal e mensal por empresa."""
+    hoje = hoje_br()
+    inicio_sem = hoje - timedelta(days=hoje.weekday())
+    fim_sem = inicio_sem + timedelta(days=6)
+    inicio_prox_sem = fim_sem + timedelta(days=1)
+    fim_prox_sem = inicio_prox_sem + timedelta(days=6)
+
+    vistorias_mes = carregar_vistorias(hoje.year, hoje.month)
+    stats = {}
+
+    def _garantir_emp(nome_emp: str, eh_rast: bool):
+        chave = (nome_emp or "Sem empresa").strip() or "Sem empresa"
+        if chave not in stats:
+            stats[chave] = {
+                "esta_sem": 0,
+                "prox_sem": 0,
+                "concluidas": 0,
+                "tipos_pend": {},
+                "tipos_concl": {},
+                "eh_rast": eh_rast,
+            }
+        elif eh_rast:
+            stats[chave]["eh_rast"] = True
+        return stats[chave]
+
+    # Agendamentos a fazer (esta semana e próxima semana)
+    for ag in todos_agendamentos:
+        if ag.get("status") != "Agendada":
+            continue
+        dt_iso = str(ag.get("data_agendamento", ""))[:10]
+        if not dt_iso:
+            continue
+        na_sem = inicio_sem.isoformat() <= dt_iso <= fim_sem.isoformat()
+        na_prox = inicio_prox_sem.isoformat() <= dt_iso <= fim_prox_sem.isoformat()
+        if not (na_sem or na_prox):
+            continue
+
+        emp_nome = (ag.get("empresa_nome") or "Sem empresa").strip()
+        eh_rast = not eh_servico_vistoria(ag, mapa_empresas)
+        st_e = _garantir_emp(emp_nome, eh_rast)
+        if na_sem:
+            st_e["esta_sem"] += 1
+        else:
+            st_e["prox_sem"] += 1
+
+        tipo_lbl = (ag.get("tipo_servico") or "").strip()
+        if not tipo_lbl:
+            tipo_lbl = "Rastreamento" if eh_rast else "Vistoria"
+        st_e["tipos_pend"][tipo_lbl] = st_e["tipos_pend"].get(tipo_lbl, 0) + 1
+
+    # Concluídas no mês atual (inclui agendadas concluídas e OS avulsas)
+    for v in vistorias_mes:
+        emp_nome = (v.get("empresa_nome") or "Sem empresa").strip()
+        eh_rast = not eh_servico_vistoria(v, mapa_empresas)
+        st_e = _garantir_emp(emp_nome, eh_rast)
+        st_e["concluidas"] += 1
+        tipo_raw = str(v.get("tipo_vistoria") or "").split("(")[0].strip()
+        tipo_lbl = tipo_raw or ("Rastreamento" if eh_rast else "Vistoria")
+        st_e["tipos_concl"][tipo_lbl] = st_e["tipos_concl"].get(tipo_lbl, 0) + 1
+
+    total_a_fazer = sum(d["esta_sem"] + d["prox_sem"] for d in stats.values())
+    total_concl = sum(d["concluidas"] for d in stats.values())
+    total_geral = total_a_fazer + total_concl
+
+    titulo_gaveta = f"📊 Resumo por Empresa • {total_a_fazer} a fazer • {total_concl} concluída(s)"
+
+    with st.expander(titulo_gaveta, expanded=False):
+        render_html('<span class="cv-emp-summary-marker marker-hidden"></span>')
+        st.caption(
+            f"Esta semana ({inicio_sem.strftime('%d/%m')} a {fim_sem.strftime('%d/%m')}), "
+            f"próxima semana ({inicio_prox_sem.strftime('%d/%m')} a {fim_prox_sem.strftime('%d/%m')}) "
+            f"e concluídas em {MESES_PT[hoje.month]}."
+        )
+
+        if not stats:
+            st.info("Nenhum atendimento agendado nestas duas semanas ou concluído neste mês.")
+            return
+
+        render_html(
+            f"""
+            <div class="cv-emp-summary-pills">
+                <span class="cv-emp-pill-todo">A fazer: {total_a_fazer}</span>
+                <span class="cv-emp-pill-done">Concluídas: {total_concl}</span>
+                <span class="cv-emp-pill-total">Total: {total_geral}</span>
+            </div>
+            """
+        )
+
+        empresas_ord = sorted(
+            stats.items(),
+            key=lambda kv: (-(kv[1]["esta_sem"] + kv[1]["prox_sem"]), -(kv[1]["esta_sem"] + kv[1]["prox_sem"] + kv[1]["concluidas"]), kv[0].lower()),
+        )
+
+        blocos_html = []
+        for emp_nome, d in empresas_ord:
+            total_emp = d["esta_sem"] + d["prox_sem"] + d["concluidas"]
+            badge_cls = "cv-badge-red" if d["eh_rast"] else "cv-badge-purple"
+            card_cls = "cv-emp-mini-card-red" if d["eh_rast"] else "cv-emp-mini-card"
+            emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
+
+            if d["tipos_pend"]:
+                partes_tipos = [
+                    f"<strong>{qtd}</strong> {esc(nome_t)}"
+                    for nome_t, qtd in sorted(d["tipos_pend"].items(), key=lambda x: (-x[1], x[0]))
+                ]
+                linha_tipos = " • ".join(partes_tipos)
+            elif d["tipos_concl"]:
+                partes_tipos = [
+                    f"<strong>{qtd}</strong> {esc(nome_t)}"
+                    for nome_t, qtd in sorted(d["tipos_concl"].items(), key=lambda x: (-x[1], x[0]))
+                ]
+                linha_tipos = "Concluídas no mês: " + " • ".join(partes_tipos)
+            else:
+                linha_tipos = "Sem atendimentos no período"
+
+            blocos_html.append(
+                f"""
+                <div class="{card_cls}">
+                    <div class="cv-emp-mini-head">
+                        <div>{emp_badge_html}</div>
+                        <span class="cv-emp-mini-total">Total: {total_emp}</span>
+                    </div>
+                    <div class="cv-emp-mini-types">{linha_tipos}</div>
+                    <div class="cv-emp-stat-grid">
+                        <div class="cv-emp-stat-tile cv-emp-stat-week">
+                            <div class="cv-emp-stat-lbl">📅 Esta semana</div>
+                            <div class="cv-emp-stat-num">{d['esta_sem']}</div>
+                        </div>
+                        <div class="cv-emp-stat-tile cv-emp-stat-next">
+                            <div class="cv-emp-stat-lbl">📆 Próxima sem.</div>
+                            <div class="cv-emp-stat-num">{d['prox_sem']}</div>
+                        </div>
+                        <div class="cv-emp-stat-tile cv-emp-stat-done">
+                            <div class="cv-emp-stat-lbl">✅ Concluídas</div>
+                            <div class="cv-emp-stat-num">{d['concluidas']}</div>
+                        </div>
+                    </div>
+                </div>
+                """
+            )
+
+        render_html("".join(blocos_html))
+
+
 # =========================================================
 # CALENDÁRIO VISUAL MENSAL (VISTORIA 🟣 / RASTREAMENTO 🔴)
 # =========================================================
@@ -4010,7 +4281,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict):
 
 
 # =========================================================
-# TELA 2: AGENDA (RADAR + CALENDÁRIO VISUAL + GOOGLE AGENDA)
+# TELA 2: AGENDA (RADAR + RESUMO EMPRESAS + CALENDÁRIO)
 # =========================================================
 def tela_agenda():
     mostrar_aviso_pendente()
@@ -4196,6 +4467,7 @@ def tela_agenda():
     if st.session_state.agenda_filtro == "Hoje":
         render_destaque_proximo_atendimento(todos_agendamentos, mapa_empresas, ponto_base)
         render_radar_proximos_dias(todos_agendamentos, mapa_empresas)
+        render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
         data_ref = hoje
     elif st.session_state.agenda_filtro == "Calendário":
         render_calendario_mensal(todos_agendamentos, mapa_empresas)
