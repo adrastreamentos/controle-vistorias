@@ -4253,7 +4253,358 @@ def tela_perfil():
             """
         )
     else:
+        st.warning("Google Agenda ainda não conectado. Verifique `GOOGLE_CREDENTIALS_JSON` nos Secrets e as bibliotecas no `requirements.txt`.")# =========================================================
+# MONITORAMENTO DE MEMÓRIA (SUPABASE) + BACKUP E LIMPEZA
+# =========================================================
+LIMITE_ALERTA_MEMORIA_PCT = 90.0
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def carregar_uso_armazenamento():
+    try:
+        res = supabase.rpc("consultar_uso_armazenamento_vistorias").execute()
+        dados = res.data[0] if isinstance(res.data, list) and res.data else res.data
+        return dados if isinstance(dados, dict) else None
+    except Exception:
+        return None
+
+
+def limpar_cache_armazenamento():
+    carregar_uso_armazenamento.clear()
+
+
+def _marcar_backup_baixado(chave_pacote: str):
+    st.session_state["backup_baixado_chave"] = chave_pacote
+
+
+def render_alerta_armazenamento_90():
+    """Mostra aviso vermelho no topo do app quando o Supabase atingir 90% da capacidade."""
+    uso = carregar_uso_armazenamento()
+    if not uso:
+        return
+    pct = float(uso.get("percentual") or 0.0)
+    if pct < LIMITE_ALERTA_MEMORIA_PCT:
+        return
+
+    db_mb = float(uso.get("db_mb") or 0.0)
+    lim_mb = float(uso.get("limite_mb") or 500.0)
+    fotos_mb = float(uso.get("fotos_mb") or 0.0)
+    qtd_fotos = int(uso.get("os_com_foto") or 0)
+
+    render_html(
+        f"""
+        <div class="cv-card-late">
+            <div class="cv-card-late-title">🚨 Memória do Banco em {pct:.1f}% ({db_mb:.1f} MB de {lim_mb:.0f} MB)</div>
+            <div class="cv-card-late-sub">
+                O armazenamento gratuito está quase cheio ({qtd_fotos} OS com foto usando {fotos_mb:.1f} MB).
+                Faça o backup (PDF geral + fotos) e limpe as fotos antigas para evitar travamentos.
+            </div>
+        </div>
+        """
+    )
+    if st.session_state.pagina != "Perfil":
+        render_html('<span class="marker-red marker-hidden"></span>')
+        if st.button("📦 Ir para Backup e Limpeza de Memória", key="btn_alerta_mem_perfil", use_container_width=True):
+            st.session_state.pagina = "Perfil"
+            fechar_paineis_abertos()
+            st.rerun()
+
+
+def gerar_pacote_backup_vistorias(periodo_label: str, data_corte: date = None):
+    """Monta o PDF geral e um ZIP (PDF + pasta de fotos) apenas das OS do aplicativo de vistorias."""
+    import zipfile
+
+    q_os = supabase.table("vistorias").select(COLUNAS_VISTORIA_LEVE)
+    if data_corte is not None:
+        q_os = q_os.lte("data_vistoria", data_corte.isoformat())
+    os_lista = q_os.order("data_vistoria", desc=True).order("id", desc=True).execute().data or []
+
+    q_fotos = (
+        supabase.table("vistorias")
+        .select("id, placa, data_vistoria")
+        .not_.is_("foto_base64", "null")
+        .neq("foto_base64", "")
+    )
+    if data_corte is not None:
+        q_fotos = q_fotos.lte("data_vistoria", data_corte.isoformat())
+    fotos_meta = q_fotos.order("id").execute().data or []
+    ids_fotos = [item["id"] for item in fotos_meta]
+
+    pdf_bytes = None
+    if PDF_DISPONIVEL and os_lista:
+        pdf_bytes = gerar_pdf_lote(os_lista, f"Backup Geral ({periodo_label})", "Todas")
+
+    zip_buf = io.BytesIO()
+    fotos_salvas = 0
+    tag_hoje = hoje_br().strftime("%Y-%m-%d")
+
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if pdf_bytes:
+            zf.writestr(f"Relatorio_Geral_Vistorias_{tag_hoje}.pdf", pdf_bytes)
+
+        for i in range(0, len(ids_fotos), 25):
+            lote_ids = ids_fotos[i : i + 25]
+            rows = (
+                supabase.table("vistorias")
+                .select("id, placa, data_vistoria, foto_base64")
+                .in_("id", lote_ids)
+                .execute()
+                .data
+                or []
+            )
+            for r in rows:
+                b64 = (r.get("foto_base64") or "").strip()
+                if not b64:
+                    continue
+                try:
+                    placa_limpa = re.sub(r"[^A-Z0-9]", "", str(r.get("placa") or "SEMPLACA").upper()) or "SEMPLACA"
+                    dt_limpa = str(r.get("data_vistoria") or "semdata")[:10]
+                    zf.writestr(f"fotos/OS_{r['id']}_{placa_limpa}_{dt_limpa}.jpg", base64_para_bytes(b64))
+                    fotos_salvas += 1
+                except Exception:
+                    pass
+
+    return {
+        "chave": f"{periodo_label}|{len(os_lista)}|{fotos_salvas}|{int(time_mod.time())}",
+        "periodo": periodo_label,
+        "qtd_os": len(os_lista),
+        "qtd_fotos": fotos_salvas,
+        "ids_fotos": ids_fotos,
+        "pdf_bytes": pdf_bytes,
+        "zip_bytes": zip_buf.getvalue(),
+        "tag_data": tag_hoje,
+    }
+
+
+def render_painel_armazenamento():
+    render_html('<div class="cv-card-sep"></div>')
+    render_html('<div class="cv-day-summary-slim">💾 Memória do Banco de Dados & Backup (Vistorias)</div>')
+
+    uso = carregar_uso_armazenamento()
+    if not uso:
+        st.info("Medidor de memória ainda não encontrado no Supabase.")
+        return
+
+    db_mb = float(uso.get("db_mb") or 0.0)
+    lim_mb = float(uso.get("limite_mb") or 500.0)
+    pct = float(uso.get("percentual") or 0.0)
+    vistorias_mb = float(uso.get("vistorias_mb") or 0.0)
+    fotos_mb = float(uso.get("fotos_mb") or 0.0)
+    total_os = int(uso.get("total_os") or 0)
+    os_com_foto = int(uso.get("os_com_foto") or 0)
+
+    if pct >= LIMITE_ALERTA_MEMORIA_PCT:
+        card_cls, title_cls, sub_cls = "cv-card-late", "cv-card-late-title", "cv-card-late-sub"
+        status_txt = f"🚨 Atenção: {pct:.1f}% usado (acima de 90%)"
+        cor_barra = "#DC2626"
+    elif pct >= 70.0:
+        card_cls, title_cls, sub_cls = "cv-card-pre", "cv-card-title", "cv-card-sub"
+        status_txt = f"⚠️ Uso moderado: {pct:.1f}% usado"
+        cor_barra = "#D97706"
+    else:
+        card_cls, title_cls, sub_cls = "cv-card-green", "cv-card-green-title", "cv-card-green-sub"
+        status_txt = f"✅ Memória saudável: {pct:.1f}% usado"
+        cor_barra = "#22B85E"
+
+    largura_barra = min(100.0, max(2.0, pct))
+    render_html(
+        f"""
+        <div class="{card_cls}">
+            <div class="{title_cls}">{status_txt}</div>
+            <div class="{sub_cls}">
+                Banco total: <strong>{db_mb:.2f} MB</strong> de <strong>{lim_mb:.0f} MB</strong> • Alerta automático em <strong>90%</strong><br>
+                App de Vistorias: <strong>{vistorias_mb:.2f} MB</strong> ({total_os} OS • <strong>{os_com_foto}</strong> com foto ocupando <strong>{fotos_mb:.2f} MB</strong>)
+            </div>
+            <div style="width:100%;height:10px;background:rgba(128,128,128,0.22);border-radius:999px;margin-top:10px;overflow:hidden;">
+                <div style="width:{largura_barra:.1f}%;height:100%;background:{cor_barra};border-radius:999px;"></div>
+            </div>
+        </div>
+        """
+    )
+
+    if st.button("🔄 Atualizar medição de memória", key="btn_refresh_mem", use_container_width=True):
+        limpar_cache_armazenamento()
+        st.rerun()
+
+    with st.expander("📦 Backup Geral (PDF + Fotos) e Limpeza de Memória", expanded=(pct >= LIMITE_ALERTA_MEMORIA_PCT)):
+        st.caption(
+            "Gere e baixe o backup antes de liberar espaço. A limpeza apaga **somente as fotos** das OS "
+            "deste aplicativo de vistorias — mantém intactos todos os clientes, placas, datas, valores do Financeiro "
+            "e não altera nenhum outro sistema (Assistência 24h ou Monitoramento)."
+        )
+
+        opcoes_periodo = {
+            "Mais de 6 meses": hoje_br() - timedelta(days=180),
+            "Mais de 3 meses": hoje_br() - timedelta(days=90),
+            "Mais de 1 ano": hoje_br() - timedelta(days=365),
+            "Todas as OS cadastradas": None,
+        }
+        periodo_sel = st.selectbox(
+            "Período para gerar backup e liberar fotos",
+            list(opcoes_periodo.keys()),
+            key="mem_periodo_sel",
+        )
+
+        if st.button("⚙️ Preparar Backup (PDF Geral + Fotos)", key="btn_gerar_backup_mem", type="primary", use_container_width=True):
+            with st.spinner("Gerando PDF geral e organizando fotos das vistorias..."):
+                try:
+                    pacote = gerar_pacote_backup_vistorias(periodo_sel, opcoes_periodo[periodo_sel])
+                    st.session_state["backup_pacote"] = pacote
+                    st.session_state["backup_baixado_chave"] = None
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao preparar backup: {e}")
+
+        pacote = st.session_state.get("backup_pacote")
+        if pacote:
+            if pacote["qtd_os"] == 0 and pacote["qtd_fotos"] == 0:
+                st.info(f"Nenhuma OS encontrada para o período '{pacote['periodo']}'.")
+            else:
+                st.success(
+                    f"Backup pronto ({pacote['periodo']}): **{pacote['qtd_os']} OS** no relatório geral "
+                    f"e **{pacote['qtd_fotos']} foto(s)**."
+                )
+
+                c_dl1, c_dl2 = st.columns(2)
+                with c_dl1:
+                    st.download_button(
+                        f"📦 Baixar Tudo (PDF + {pacote['qtd_fotos']} Fotos .ZIP)",
+                        data=pacote["zip_bytes"],
+                        file_name=f"backup_vistorias_{pacote['tag_data']}.zip",
+                        mime="application/zip",
+                        type="primary",
+                        key=f"dl_zip_{pacote['chave']}",
+                        on_click=_marcar_backup_baixado,
+                        args=(pacote["chave"],),
+                        use_container_width=True,
+                    )
+                with c_dl2:
+                    if pacote.get("pdf_bytes"):
+                        st.download_button(
+                            "📄 Baixar Somente PDF Geral",
+                            data=pacote["pdf_bytes"],
+                            file_name=f"relatorio_geral_vistorias_{pacote['tag_data']}.pdf",
+                            mime="application/pdf",
+                            key=f"dl_pdf_{pacote['chave']}",
+                            on_click=_marcar_backup_baixado,
+                            args=(pacote["chave"],),
+                            use_container_width=True,
+                        )
+
+                if pacote["qtd_fotos"] == 0:
+                    st.info("Não há fotos anexadas nesse período para limpar.")
+                elif st.session_state.get("backup_baixado_chave") != pacote["chave"]:
+                    st.info("⬇️ Baixe o backup acima primeiro para destravar o botão de limpeza das fotos.")
+                else:
+                    st.markdown("---")
+                    conf_limpar = st.checkbox(
+                        f"Confirmo que já salvei o backup e quero apagar somente as {pacote['qtd_fotos']} foto(s) "
+                        f"do período '{pacote['periodo']}' (mantendo todo o Histórico e Financeiro)",
+                        value=False,
+                        key=f"chk_limpar_{pacote['chave']}",
+                    )
+                    render_html('<span class="marker-red marker-hidden"></span>')
+                    if st.button(
+                        f"🧹 Limpar {pacote['qtd_fotos']} Foto(s) e Liberar Memória",
+                        key=f"btn_exec_limpeza_{pacote['chave']}",
+                        disabled=(not conf_limpar),
+                        use_container_width=True,
+                    ):
+                        try:
+                            ids_alvo = pacote["ids_fotos"]
+                            for i in range(0, len(ids_alvo), 100):
+                                lote = ids_alvo[i : i + 100]
+                                supabase.table("vistorias").update({"foto_base64": None}).in_("id", lote).execute()
+                            limpar_cache_vistorias()
+                            carregar_foto_os.clear()
+                            limpar_cache_armazenamento()
+                            st.session_state["backup_pacote"] = None
+                            st.session_state["backup_baixado_chave"] = None
+                            st.session_state.fotos_abertas = set()
+                            st.session_state.pdfs_prontos = {}
+                            st.session_state.aviso_sucesso = (
+                                f"Limpeza concluída! {len(ids_alvo)} foto(s) removidas das OS antigas. "
+                                "Todo o Histórico e o Financeiro foram preservados."
+                            )
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro ao limpar fotos: {e}")
+
+
+# =========================================================
+# TELA PERFIL
+# =========================================================
+def tela_perfil():
+    mostrar_aviso_pendente()
+    render_html('<div class="cv-day-summary-slim">👤 Meu Perfil & Ponto Base</div>')
+
+    perfil = carregar_perfil()
+    if perfil.get("_erro_tabela"):
+        st.warning("Tabela `vistorias_perfil` ainda não encontrada no Supabase.")
+        return
+
+    with st.form("form_perfil_usuario"):
+        st.markdown("**Dados do Vistoriador / Ponto de Partida**")
+        p_nome = st.text_input("Seu Nome", value=perfil.get("nome") or "")
+        p_tel = st.text_input("Seu Telefone / WhatsApp", value=perfil.get("telefone") or "")
+        p_base = st.text_input("Ponto Base (Rua, Bairro, Cidade - UF ou CEP)", value=perfil.get("ponto_base") or "")
+        if st.form_submit_button("💾 Salvar Perfil", type="primary", use_container_width=True):
+            payload = {
+                "nome": p_nome.strip(),
+                "telefone": p_tel.strip(),
+                "ponto_base": p_base.strip(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            try:
+                if perfil.get("id"):
+                    supabase.table("vistorias_perfil").update(payload).eq("id", perfil["id"]).execute()
+                else:
+                    supabase.table("vistorias_perfil").insert(payload).execute()
+                GEO_STORE["geo"].clear()
+                GEO_STORE["rota"].clear()
+                limpar_cache_perfil()
+                st.session_state.aviso_sucesso = "Perfil e Ponto Base salvos com sucesso!"
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao salvar perfil: {e}")
+
+    base_atual = (perfil.get("ponto_base") or "").strip()
+    if base_atual:
+        if geocodificar_endereco(base_atual):
+            render_html(
+                f"""
+                <div class="cv-card-green">
+                    <div class="cv-card-green-title">✅ Ponto Base localizado no mapa</div>
+                    <div class="cv-card-green-sub">
+                        📍 {esc(base_atual)}<br>
+                        As distâncias (km e tempo) usam este endereço como referência. Ao tocar em <strong>🗺️ Rota</strong>, o GPS usa sua localização atual.
+                    </div>
+                </div>
+                """
+            )
+        else:
+            st.warning("Não consegui localizar esse endereço exato no mapa. Tente colocar Rua, Bairro, Cidade - RN (ou o CEP).")
+    else:
+        st.info("Cadastre seu Ponto Base acima para ver a distância em km e minutos de cada atendimento.")
+
+    render_html('<div class="cv-card-sep"></div>')
+    if get_gcal_service():
+        render_html(
+            f"""
+            <div class="cv-card-green">
+                <div class="cv-card-green-title">📆 Google Agenda conectado</div>
+                <div class="cv-card-green-sub">
+                    Agenda sincronizada: <strong>{esc(get_gcal_calendar_id())}</strong><br>
+                    🔔 Alarmes automáticos no celular: <strong>12h, 2h e 30 min antes</strong>.<br>
+                    Horário técnico: Segunda a Sábado, blocos de 1h30 (07:00 às 17:30 • almoço 11:30 às 13:00).
+                </div>
+            </div>
+            """
+        )
+    else:
         st.warning("Google Agenda ainda não conectado. Verifique `GOOGLE_CREDENTIALS_JSON` nos Secrets e as bibliotecas no `requirements.txt`.")
+
+    render_painel_armazenamento()
 
 # ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====
 # =========================================================
@@ -6189,6 +6540,8 @@ def main():
             fechar_paineis_abertos()
             _limpar_token_url()
             st.rerun()
+
+    render_alerta_armazenamento_90()
 
     if st.session_state.pagina == "Agenda":
         tela_agenda()
