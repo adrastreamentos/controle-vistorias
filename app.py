@@ -4741,7 +4741,7 @@ def render_gerenciador_feriados(feriados: list, contexto: str = "cal"):
                 with st.container(border=True):
                     render_html(
                         f"""
-                        <span class="{marker_c} marker-hidden"></span>
+                       <span class="{marker_c}" style="display:none;"></span>
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
                             <span style="font-weight:800;font-size:0.93rem;color:var(--text);">📅 {esc(dt_label)} — {esc(fer.get('descricao', ''))}</span>
                             <div style="display:flex;gap:5px;flex-wrap:wrap;">{rec_badge}{st_badge}</div>
