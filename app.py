@@ -5212,7 +5212,7 @@ def tela_agenda():
     if st.session_state.agenda_filtro == "Calendário":
         filtro_emp = st.session_state.get("cal_filtro_emp")
         render_calendario_mensal(todos_agendamentos, mapa_empresas, filtro_emp=filtro_emp, feriados=feriados)
-        render_gerenciador_feriados(feriados, contexto="cal")
+        
 
         if filtro_emp:
             f_emp = filtro_emp["empresa"]
@@ -5281,7 +5281,7 @@ def tela_agenda():
         render_destaque_proximo_atendimento(todos_agendamentos, mapa_empresas, ponto_base)
         render_radar_proximos_dias(todos_agendamentos, mapa_empresas)
         render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
-        render_gerenciador_feriados(feriados, contexto="hoje")
+        
         data_ref = hoje
     else:
         data_ref = amanha
@@ -5306,44 +5306,105 @@ def tela_agenda():
     )
 
     if fer_ref:
-        if fer_ref_fechado:
+        trab_ref = bool(fer_ref.get("trabalhar"))
+        eh_rec_ref = bool(fer_ref.get("recorrente"))
+        ver_f_ref = st.session_state.form_fer_ver
+        dt_lbl_ref = (
+            f"{int(fer_ref.get('dia') or data_ref.day):02d}/{int(fer_ref.get('mes') or data_ref.month):02d}"
+            if eh_rec_ref
+            else data_ref.strftime("%d/%m/%Y")
+        )
+        marker_ref = "cv-fer-card-open" if trab_ref else "cv-fer-card-closed"
+        st_badge_ref = (
+            '<span class="cv-badge-green">✅ Feriado com Atendimento</span>'
+            if trab_ref
+            else '<span class="cv-badge-red">🚫 Fechado (Feriado)</span>'
+        )
+        rec_badge_ref = (
+            '<span class="cv-badge-purple">Todo ano</span>'
+            if eh_rec_ref
+            else '<span class="cv-badge-amber">Data fixa</span>'
+        )
+
+        with st.container(border=True):
             render_html(
                 f"""
-                <div class="cv-card-late">
-                    <div class="cv-card-late-title">🚫 Feriado — Sem atendimento</div>
-                    <div class="cv-card-late-sub">{esc(fer_ref.get('descricao', 'Feriado'))} • Bloqueado no app e no site.</div>
+                <span class="{marker_ref}" style="display:none;"></span>
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+                    <span style="font-weight:800;font-size:0.95rem;color:var(--text);">📅 {esc(dt_lbl_ref)} — {esc(fer_ref.get('descricao', 'Feriado'))}</span>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap;">{rec_badge_ref}{st_badge_ref}</div>
                 </div>
                 """
             )
-            render_html('<span class="marker-green marker-hidden"></span>')
-            if st.button("✅ Liberar atendimento neste feriado", key=f"btn_lib_fer_{data_ref.isoformat()}_{fer_ref['id']}", use_container_width=True):
-                try:
-                    supabase.table("vistorias_feriados").update({"trabalhar": True}).eq("id", fer_ref["id"]).execute()
-                    limpar_cache_feriados()
-                    st.session_state.form_fer_ver += 1
-                    st.session_state.aviso_sucesso = f"Atendimento liberado em {data_ref.strftime('%d/%m/%Y')} ({fer_ref.get('descricao', '')}) no app e no site!"
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao liberar feriado: {e}")
-        else:
-            render_html(
-                f"""
-                <div class="cv-card-green">
-                    <div class="cv-card-green-title">✅ Feriado com Atendimento Liberado</div>
-                    <div class="cv-card-green-sub">{esc(fer_ref.get('descricao', 'Feriado'))} • Horários abertos no app e no site.</div>
-                </div>
-                """
+            cf_tog, cf_del = st.columns([4.2, 0.8])
+            with cf_tog:
+                render_html('<span class="cv-fer-ctrl-marker marker-hidden"></span>')
+                novo_trab_ref = st.toggle(
+                    "Trabalhar neste feriado",
+                    value=trab_ref,
+                    key=f"dia_fer_tog_{data_ref.isoformat()}_{fer_ref['id']}_{ver_f_ref}",
+                )
+                if novo_trab_ref != trab_ref:
+                    try:
+                        supabase.table("vistorias_feriados").update({"trabalhar": novo_trab_ref}).eq("id", fer_ref["id"]).execute()
+                        limpar_cache_feriados()
+                        st.session_state.form_fer_ver += 1
+                        st.session_state.aviso_sucesso = (
+                            f"Agenda liberada para {data_ref.strftime('%d/%m/%Y')} ({fer_ref.get('descricao', '')}) no app e no site!"
+                            if novo_trab_ref
+                            else f"Feriado {data_ref.strftime('%d/%m/%Y')} fechado novamente no app e no site."
+                        )
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro ao atualizar feriado: {e}")
+            with cf_del:
+                if st.button("🗑️", key=f"dia_fer_del_{data_ref.isoformat()}_{fer_ref['id']}_{ver_f_ref}", help="Remover feriado", use_container_width=True):
+                    try:
+                        supabase.table("vistorias_feriados").delete().eq("id", fer_ref["id"]).execute()
+                        limpar_cache_feriados()
+                        st.session_state.form_fer_ver += 1
+                        st.session_state.aviso_sucesso = f"Feriado '{fer_ref.get('descricao', '')}' removido."
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro ao remover feriado: {e}")
+    elif data_ref.weekday() != 6:
+        ver_f_ref = st.session_state.form_fer_ver
+        with st.expander(f"🚫 Marcar {data_ref.strftime('%d/%m')} como folga ou feriado", expanded=False):
+            nf_desc_d = st.text_input(
+                "Motivo (feriado, ponto facultativo ou folga)",
+                placeholder="Ex: Recesso, Feriado Municipal, Folga técnica",
+                key=f"nf_dia_desc_{data_ref.isoformat()}_{ver_f_ref}",
             )
-            render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("🚫 Fechar este feriado (sem atendimento)", key=f"btn_fechar_fer_{data_ref.isoformat()}_{fer_ref['id']}", use_container_width=True):
-                try:
-                    supabase.table("vistorias_feriados").update({"trabalhar": False}).eq("id", fer_ref["id"]).execute()
-                    limpar_cache_feriados()
-                    st.session_state.form_fer_ver += 1
-                    st.session_state.aviso_sucesso = f"Feriado {data_ref.strftime('%d/%m/%Y')} fechado novamente no app e no site."
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao fechar feriado: {e}")
+            nf_rec_d = st.checkbox(
+                "Repetir todo ano nesta data",
+                value=False,
+                key=f"nf_dia_rec_{data_ref.isoformat()}_{ver_f_ref}",
+            )
+            if st.button(
+                f"🚫 Bloquear {data_ref.strftime('%d/%m/%Y')}",
+                key=f"nf_dia_btn_{data_ref.isoformat()}_{ver_f_ref}",
+                type="primary",
+                use_container_width=True,
+            ):
+                if not nf_desc_d.strip():
+                    st.warning("Informe o motivo da folga ou feriado.")
+                else:
+                    payload_fd = {
+                        "descricao": nf_desc_d.strip(),
+                        "recorrente": bool(nf_rec_d),
+                        "dia": data_ref.day if nf_rec_d else None,
+                        "mes": data_ref.month if nf_rec_d else None,
+                        "data_especifica": None if nf_rec_d else data_ref.isoformat(),
+                        "trabalhar": False,
+                    }
+                    try:
+                        supabase.table("vistorias_feriados").insert(payload_fd).execute()
+                        limpar_cache_feriados()
+                        st.session_state.form_fer_ver += 1
+                        st.session_state.aviso_sucesso = f"Dia {data_ref.strftime('%d/%m/%Y')} bloqueado ({nf_desc_d.strip()})!"
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro ao bloquear data: {e}")
 
     if data_ref.weekday() != 6 and (not fer_ref_fechado) and horarios_disponiveis:
         pills_livres = "".join(f'<span class="cv-slot-pill-free">{h}</span>' for h in horarios_disponiveis)
