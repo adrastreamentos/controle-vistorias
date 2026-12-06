@@ -65,7 +65,9 @@ SESSAO_TIMEOUT_SEGUNDOS = 3600  # 1 hora de inatividade
 CATEGORIAS_EMPRESA = ["Vistoria", "Rastreamento"]
 TIPOS_VISTORIA_OPCOES = ["Cautelar", "Sinistro", "Seguro", "Outra"]
 TIPOS_RASTREAMENTO_OPCOES = ["Instalação", "Manutenção", "Retirada"]
-HORARIOS_PADRAO = [f"{h:02d}:00" for h in range(7, 20)]
+DURACAO_ATENDIMENTO_MIN = 90
+HORARIOS_PADRAO = ["07:00", "08:30", "10:00", "13:00", "14:30", "16:00"]
+STATUS_ATIVOS = ("Agendada", "Pré-agendada")
 
 COLUNAS_VISTORIA_LEVE = (
     "id, agendamento_id, empresa_id, empresa_nome, cliente_nome, endereco, "
@@ -1302,6 +1304,15 @@ def aplicar_tema(modo: str):
             margin-bottom: 6px;
             box-shadow: var(--shadow);
         }}
+        .cv-card-pre {{
+            background: var(--next-card-bg);
+            border: 1.5px solid var(--next-card-border);
+            border-left: 6px solid var(--next-card-border);
+            border-radius: 15px;
+            padding: 14px 16px;
+            margin-bottom: 6px;
+            box-shadow: var(--shadow);
+        }}
         .cv-card-closest {{
             background: var(--surface);
             border: 1.5px solid var(--green);
@@ -1335,6 +1346,15 @@ def aplicar_tema(modo: str):
             background: var(--red);
             color: #FFFFFF;
             font-weight: 800;
+            font-size: 0.74rem;
+            padding: 3px 9px;
+            border-radius: 999px;
+            display: inline-block;
+        }}
+        .cv-badge-site {{
+            background: var(--purple);
+            color: #FFFFFF;
+            font-weight: 700;
             font-size: 0.74rem;
             padding: 3px 9px;
             border-radius: 999px;
@@ -1783,23 +1803,41 @@ def parse_data(data_str: str) -> date:
 
 def parse_hora(hora_str: str) -> time:
     try:
-        partes = str(hora_str or "08:00").split(":")
+        partes = str(hora_str or "08:30").split(":")
         return time(int(partes[0]), int(partes[1]))
     except (ValueError, IndexError, TypeError):
-        return time(8, 0)
+        return time(8, 30)
 
 
 def normalizar_hora(hora_str: str) -> str:
     return parse_hora(hora_str).strftime("%H:%M")
 
 
+def hora_para_minutos(hora_str: str) -> int:
+    h = parse_hora(hora_str)
+    return h.hour * 60 + h.minute
+
+
+def horarios_colidem(hora_a: str, hora_b: str, duracao_min: int = DURACAO_ATENDIMENTO_MIN) -> bool:
+    """Verifica sobreposição de janelas de atendimento (padrão: 90 minutos)."""
+    ini_a = hora_para_minutos(hora_a)
+    ini_b = hora_para_minutos(hora_b)
+    return ini_a < (ini_b + duracao_min) and ini_b < (ini_a + duracao_min)
+
+
+def agendamento_ativo(ag: dict) -> bool:
+    return ag.get("status") in STATUS_ATIVOS
+
+
 def validar_horario_atendimento(data_obj: date, hora_hhmm: str):
-    """Permite agendamentos apenas de segunda a sábado, das 07:00 às 19:00."""
+    """Permite agendamentos de segunda a sábado, 07:00 às 16:00 (término 17:30), com pausa de almoço 11:30 às 13:00."""
     if data_obj.weekday() == 6:
-        return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 19:00."
+        return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30 (último início às 16:00)."
     h = parse_hora(hora_hhmm)
-    if h < time(7, 0) or h > time(19, 0):
-        return False, "⛔ Horário fora do expediente: agende entre 07:00 e 19:00 (segunda a sábado)."
+    if time(11, 30) <= h < time(13, 0):
+        return False, "⛔ Intervalo de almoço (11:30 às 13:00): agende pela manhã (07:00, 08:30 ou 10:00) ou à tarde (13:00, 14:30 ou 16:00)."
+    if h < time(7, 0) or h > time(16, 0):
+        return False, "⛔ Horário fora do expediente: agende entre 07:00 e 16:00 (término às 17:30, de segunda a sábado)."
     return True, ""
 
 
@@ -1818,12 +1856,15 @@ def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=No
             and (ignorar_id is None or a.get("id") != ignorar_id)
         }
     )
-    disponiveis = [h for h in HORARIOS_PADRAO if h not in ocupados]
+    disponiveis = [
+        h for h in HORARIOS_PADRAO
+        if not any(horarios_colidem(h, h_oc) for h_oc in ocupados)
+    ]
     return ocupados, disponiveis
 
 
 def agendamento_esta_atrasado(ag: dict) -> bool:
-    if ag.get("status") != "Agendada":
+    if not agendamento_ativo(ag):
         return False
     dt_d = parse_data(ag.get("data_agendamento"))
     dt_h = parse_hora(ag.get("hora_agendamento"))
@@ -1925,6 +1966,31 @@ def mensagem_a_caminho_whatsapp(
     return (
         f"{saudacao} O técnico já está a caminho para realizar o seu atendimento "
         f"{desc_servico} do veículo {veic_txt}{parte_placa}. Previsão de chegada em breve!"
+    )
+
+
+def mensagem_pre_agendamento_whatsapp(
+    nome_cli: str,
+    veiculo: str,
+    placa: str,
+    data_iso: str,
+    hora_hhmm: str,
+    obs: str = "",
+) -> str:
+    nome_limpo = str(nome_cli or "").strip()
+    saudacao = f"Olá {nome_limpo}, tudo bem?" if nome_limpo else "Olá, tudo bem?"
+    veic_txt = str(veiculo or "seu veículo").strip()
+    placa_txt = str(placa or "").strip().upper()
+    parte_placa = f" (Placa {placa_txt})" if placa_txt else ""
+    detalhe_plano = f"\n{obs.strip()}" if (obs or "").strip() else ""
+    return (
+        f"{saudacao} Recebemos o seu pré-agendamento de instalação pelo site da AD Rastreamento Veicular "
+        f"para o veículo {veic_txt}{parte_placa} no dia {fmt_data_br(data_iso)} às {hora_hhmm}.{detalhe_plano}\n\n"
+        "O seu horário já está pré-reservado! Para gerarmos o contrato digital e confirmarmos definitivamente "
+        "a instalação, por favor nos envie por aqui:\n"
+        "• Documento com foto (CNH ou RG)\n"
+        "• Documento do veículo\n"
+        "• E-mail válido e contato de emergência"
     )
 
 
@@ -2156,7 +2222,7 @@ def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: b
     dt_d = parse_data(ag.get("data_agendamento"))
     dt_h = parse_hora(ag.get("hora_agendamento"))
     dt_ini = datetime(dt_d.year, dt_d.month, dt_d.day, dt_h.hour, dt_h.minute, tzinfo=FUSO_BR)
-    dt_fim = dt_ini + timedelta(hours=1)
+    dt_fim = dt_ini + timedelta(minutes=DURACAO_ATENDIMENTO_MIN)
 
     emp = (ag.get("empresa_nome") or "").strip()
     serv = (ag.get("tipo_servico") or "Vistoria").strip()
@@ -2287,7 +2353,7 @@ def _encontrar_empresa_ad(mapa_empresas: dict = None) -> str:
     for nome_emp in (mapa_empresas or {}).keys():
         if "ad rastreamento" in nome_emp.lower():
             return nome_emp
-    return "AD RASTREAMENTO VEICULAR"
+    return "AD Rastreamento Veicular"
 
 
 def _parse_evento_google(ev: dict, mapa_empresas: dict = None) -> dict:
@@ -2407,7 +2473,7 @@ def _parse_evento_google(ev: dict, mapa_empresas: dict = None) -> dict:
 
 
 def sincronizar_google_agenda(mapa_empresas: dict = None):
-    """Sincroniza eventos nos dois sentidos entre Google Agenda e Supabase."""
+    """Sincroniza eventos nos dois sentidos entre Google Agenda e Supabase (com checagem de 90 min)."""
     service = get_gcal_service()
     if not service:
         return False, "Google Agenda não conectado (verifique Secrets e requirements.txt)."
@@ -2439,11 +2505,11 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
         return False, f"Erro ao ler agendamentos: {e}"
 
     por_google_id = {a["google_event_id"]: a for a in todos_ags if a.get("google_event_id")}
-    slots_ocupados = {
-        (str(a.get("data_agendamento", ""))[:10], normalizar_hora(a.get("hora_agendamento")))
-        for a in todos_ags
-        if a.get("status") != "Frustrada"
-    }
+    ocupados_por_dia = {}
+    for a in todos_ags:
+        if a.get("status") != "Frustrada":
+            d_iso = str(a.get("data_agendamento", ""))[:10]
+            ocupados_por_dia.setdefault(d_iso, []).append(normalizar_hora(a.get("hora_agendamento")))
 
     importados = 0
     atualizados = 0
@@ -2457,7 +2523,7 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
 
         if st_ev == "cancelled":
             reg = por_google_id.get(ev_id)
-            if reg and reg.get("status") == "Agendada":
+            if reg and agendamento_ativo(reg):
                 try:
                     supabase.table("agendamentos").update(
                         {
@@ -2485,7 +2551,7 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
 
         if ev_id in por_google_id:
             reg = por_google_id[ev_id]
-            if reg.get("status") == "Agendada":
+            if agendamento_ativo(reg):
                 upd = {}
                 if (
                     str(reg.get("data_agendamento", ""))[:10] != data_iso
@@ -2514,7 +2580,7 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
                     if not set(GCAL_ALARMES_MINUTOS).issubset(mins_atuais):
                         gcal_aplicar_lembretes(ev_id)
         else:
-            if (data_iso, hora_hhmm) in slots_ocupados:
+            if any(horarios_colidem(hora_hhmm, h_oc) for h_oc in ocupados_por_dia.get(data_iso, [])):
                 continue
             dados_ev = _parse_evento_google(ev, mapa_empresas=mapa_empresas)
             try:
@@ -2538,13 +2604,14 @@ def sincronizar_google_agenda(mapa_empresas: dict = None):
                 ).execute()
                 if dt_ini > agora:
                     gcal_aplicar_lembretes(ev_id)
-                slots_ocupados.add((data_iso, hora_hhmm))
+                ocupados_por_dia.setdefault(data_iso, []).append(hora_hhmm)
                 importados += 1
             except Exception:
                 pass
 
     hoje_iso = hoje_br().isoformat()
     for ag in todos_ags:
+        # Envia apenas agendamentos confirmados ("Agendada") — Pré-agendadas só sobem ao confirmar contrato
         if (
             ag.get("status") == "Agendada"
             and not ag.get("google_event_id")
@@ -2792,7 +2859,7 @@ def carregar_agendamentos(apenas_agendadas=True):
     try:
         q = supabase.table("agendamentos").select("*")
         if apenas_agendadas:
-            q = q.eq("status", "Agendada")
+            q = q.in_("status", list(STATUS_ATIVOS))
         return q.order("data_agendamento").order("hora_agendamento").execute().data or []
     except Exception as e:
         st.error(f"Erro ao carregar agendamentos: {e}")
@@ -2853,7 +2920,7 @@ def verificar_conflito_horario(data_iso: str, hora_hhmm: str, ignorar_id=None):
                 continue
             if item.get("status") == "Frustrada":
                 continue
-            if normalizar_hora(item.get("hora_agendamento")) == alvo:
+            if horarios_colidem(item.get("hora_agendamento"), alvo):
                 return item
     except Exception:
         return None
@@ -3154,7 +3221,7 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                     else:
                         conflito = verificar_conflito_horario(ea_data.isoformat(), hora_fmt, ignorar_id=ag["id"])
                         if conflito:
-                            st.error(f"⛔ Horário indisponível! Já existe um agendamento em {ea_data.strftime('%d/%m/%Y')} às {hora_fmt} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
+                            st.error(f"⛔ Horário indisponível! Já existe um agendamento em {ea_data.strftime('%d/%m/%Y')} às {conflito.get('hora_agendamento', hora_fmt)} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
                         else:
                             mudou_data_hora = (
                                 str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
@@ -3265,7 +3332,7 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                 else:
                     conflito_r = verificar_conflito_horario(nova_data_r.isoformat(), nova_hora_fmt, ignorar_id=ag["id"])
                     if conflito_r:
-                        st.error(f"⛔ Horário indisponível! Já existe um agendamento em {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt} ({conflito_r.get('empresa_nome', '')} — {conflito_r.get('veiculo', '')}).")
+                        st.error(f"⛔ Horário indisponível! Já existe um agendamento em {nova_data_r.strftime('%d/%m/%Y')} às {conflito_r.get('hora_agendamento', nova_hora_fmt)} ({conflito_r.get('empresa_nome', '')} — {conflito_r.get('veiculo', '')}).")
                     else:
                         data_ant = fmt_data_br(ag.get("data_agendamento"))
                         hora_ant = ag.get("hora_agendamento", "")
@@ -3359,7 +3426,7 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
 
 
 # =========================================================
-# CARD DE AGENDAMENTO (COM LOGO + AVISOS WHATSAPP + ROTA)
+# CARD DE AGENDAMENTO (COM LOGO + PRÉ-AGENDAMENTO + ROTA)
 # =========================================================
 def render_card_agendamento(
     ag: dict,
@@ -3382,6 +3449,7 @@ def render_card_agendamento(
     status_ag = ag.get("status") or "Agendada"
     concluida = status_ag == "Concluida"
     frustrada = status_ag == "Frustrada"
+    pre_agendada = status_ag == "Pré-agendada"
     atrasada = agendamento_esta_atrasado(ag)
     alerta_vermelho = frustrada or atrasada
 
@@ -3414,6 +3482,17 @@ def render_card_agendamento(
         )
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">❌ Avisar Cancelamento</a>'
+    elif pre_agendada and not atrasada:
+        msg_wa = mensagem_pre_agendamento_whatsapp(
+            nome_cli,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+            ag.get("data_agendamento", ""),
+            ag.get("hora_agendamento", ""),
+            obs_txt,
+        )
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Pedir Docs / Contrato</a>'
     elif reagendada and not atrasada:
         msg_wa = mensagem_reagendamento_whatsapp(
             nome_cli,
@@ -3451,12 +3530,16 @@ def render_card_agendamento(
         status_badge = '<span class="cv-badge-danger">❌ Frustrada</span>'
     elif atrasada:
         status_badge = '<span class="cv-badge-danger">⚠️ Atrasada</span>'
+    elif pre_agendada:
+        status_badge = '<span class="cv-badge-amber">⏳ Pré-agendado (Contrato)</span>'
     elif reagendada:
         status_badge = '<span class="cv-badge-amber">🔄 Reagendado</span>'
 
     origem_badge = ""
     if ag.get("origem") == "Google Agenda":
         origem_badge = '<span class="cv-badge-amber">📆 Google</span>'
+    elif ag.get("origem") == "Site":
+        origem_badge = '<span class="cv-badge-site">🌐 Site</span>'
 
     dist_badge_html = ""
     if dist_info and not concluida:
@@ -3477,6 +3560,8 @@ def render_card_agendamento(
         card_cls, title_cls, sub_cls = "cv-card-green", "cv-card-green-title", "cv-card-green-sub"
     elif alerta_vermelho:
         card_cls, title_cls, sub_cls = "cv-card-late", "cv-card-late-title", "cv-card-late-sub"
+    elif pre_agendada:
+        card_cls, title_cls, sub_cls = "cv-card-pre", "cv-card-title", "cv-card-sub"
     elif eh_mais_proximo:
         card_cls, title_cls, sub_cls = "cv-card-closest", "cv-card-title", "cv-card-sub"
     elif eh_rastreamento:
@@ -3521,7 +3606,34 @@ def render_card_agendamento(
     )
 
     if not concluida:
-        if sem_fin:
+        if pre_agendada:
+            cp1, cp2 = st.columns(2)
+            with cp1:
+                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+                render_html('<span class="marker-green marker-hidden"></span>')
+                if st.button("✅ Confirmar Contrato", key=f"{card_uid}_conf_contrato", use_container_width=True):
+                    try:
+                        ag_conf = {**ag, "status": "Agendada"}
+                        ev_id_conf, err_g = gcal_criar_evento(ag_conf, mapa_empresas=mapa_empresas)
+                        upd_conf = {"status": "Agendada"}
+                        if ev_id_conf:
+                            upd_conf["google_event_id"] = ev_id_conf
+                        supabase.table("agendamentos").update(upd_conf).eq("id", ag["id"]).execute()
+                        limpar_cache_agendamentos()
+                        st.session_state.aviso_sucesso = (
+                            f"Contrato confirmado! Instalação de {nome_cli or 'cliente'} ({fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}) confirmada na agenda."
+                        )
+                        if err_g:
+                            st.session_state.aviso_alerta = f"Confirmado no app, mas aviso no Google Agenda: {err_g}"
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro ao confirmar contrato: {e}")
+            with cp2:
+                if st.button("▲ Fechar OS" if os_aberta_neste_card else "📋 Abrir OS", key=f"{card_uid}_iniciar", type="secondary" if os_aberta_neste_card else "primary", use_container_width=True):
+                    st.session_state.ag_edit_aberto_id = None
+                    st.session_state.os_card_aberto_id = None if os_aberta_neste_card else card_uid
+                    st.rerun()
+        elif sem_fin:
             bc1, bc2 = st.columns(2)
             with bc1:
                 render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
@@ -3958,7 +4070,7 @@ def tela_perfil():
                 <div class="cv-card-green-sub">
                     Agenda sincronizada: <strong>{esc(get_gcal_calendar_id())}</strong><br>
                     🔔 Alarmes automáticos no celular: <strong>12h, 2h e 30 min antes</strong>.<br>
-                    Horário técnico: Segunda a Sábado, das 07:00 às 19:00.
+                    Horário técnico: Segunda a Sábado, das 07:00 às 17:30 (janelas de 1h30 • almoço 11:30–13:00).
                 </div>
             </div>
             """
@@ -3999,7 +4111,7 @@ def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas:
     hoje_iso = agora.date().isoformat()
     candidatos = [
         ag for ag in todos_agendamentos
-        if ag.get("status") == "Agendada" and str(ag.get("data_agendamento", ""))[:10] >= hoje_iso
+        if agendamento_ativo(ag) and str(ag.get("data_agendamento", ""))[:10] >= hoje_iso
     ]
     if not candidatos:
         return
@@ -4016,8 +4128,10 @@ def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas:
     emp_info = mapa_empresas.get(emp_nome, {})
     cat_emp = emp_info.get("categoria_servico") or "Vistoria"
     eh_rastreamento = not eh_servico_vistoria(prox, mapa_empresas)
+    eh_pre = prox.get("status") == "Pré-agendada"
     badge_cls = "cv-badge-red" if eh_rastreamento else "cv-badge-purple"
     emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
+    pre_badge_html = '<span class="cv-badge-amber">⏳ Pré-agendado</span>' if eh_pre else ""
 
     veic_txt = (prox.get("veiculo") or "").strip()
     placa_txt = (prox.get("placa") or "").strip()
@@ -4025,6 +4139,7 @@ def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas:
     serv_txt = (prox.get("tipo_servico") or "").strip()
     cli_txt = (prox.get("cliente_nome") or "").strip()
     end_txt = (prox.get("endereco") or "").strip()
+    obs_txt = (prox.get("observacao") or "").strip()
 
     dist_info = calcular_distancia_rota(ponto_base, end_txt) if (ponto_base and end_txt) else None
     partes_sub = []
@@ -4037,8 +4152,21 @@ def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas:
         partes_sub.append(f"📍 {esc(end_txt)}{tempo_str}")
     linha_sub = " • ".join(partes_sub)
 
-    msg_cam = mensagem_a_caminho_whatsapp(cli_txt, cat_emp, serv_txt, veic_txt, placa_txt)
-    wa_url = link_whatsapp_com_fallback(prox.get("cliente_whatsapp", ""), msg_cam)
+    if eh_pre:
+        msg_wa = mensagem_pre_agendamento_whatsapp(
+            cli_txt,
+            veic_txt,
+            placa_txt,
+            prox.get("data_agendamento", ""),
+            prox.get("hora_agendamento", ""),
+            obs_txt,
+        )
+        wa_rotulo = "💬 Pedir Docs / Contrato"
+    else:
+        msg_wa = mensagem_a_caminho_whatsapp(cli_txt, cat_emp, serv_txt, veic_txt, placa_txt)
+        wa_rotulo = "💬 A caminho"
+
+    wa_url = link_whatsapp_com_fallback(prox.get("cliente_whatsapp", ""), msg_wa)
     maps_url = link_rota_maps(end_txt)
     maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Abrir Rota</a>' if maps_url else ""
 
@@ -4058,12 +4186,13 @@ def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas:
             </div>
             <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
                 <span style="font-size:1.08rem;font-weight:800;">{hora_label}</span>
+                {pre_badge_html}
                 {emp_badge_html}
             </div>
             <div class="{title_cls}">{titulo_veic}</div>
             <div class="{sub_cls}">{linha_sub}</div>
             <div class="cv-card-links-row">
-                <a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 A caminho</a>
+                <a class="wa-btn-wide" href="{wa_url}" target="_blank">{wa_rotulo}</a>
                 {maps_html}
             </div>
         </div>
@@ -4078,7 +4207,7 @@ def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
 
     por_dia = {}
     for ag in todos_agendamentos:
-        if ag.get("status") != "Agendada":
+        if not agendamento_ativo(ag):
             continue
         dt_iso = str(ag.get("data_agendamento", ""))[:10]
         if dt_iso >= hoje_iso:
@@ -4118,7 +4247,7 @@ def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
                 f"{normalizar_hora(a.get('hora_agendamento'))} {'🟣' if eh_servico_vistoria(a, mapa_empresas) else '🔴'}"
                 for a in lista
             )
-            primeiro_h = normalizar_hora(lista[0].get("hora_agendamento"))[:2] + "h"
+            primeiro_h = normalizar_hora(lista[0].get("hora_agendamento"))
             rotulo_btn = f"{len(lista)} hoje ›" if dt_obj == hoje else f"{len(lista)} • 1º às {primeiro_h} ›"
 
             c_info, c_go = st.columns([3.2, 1.35])
@@ -4179,9 +4308,9 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             stats[chave]["eh_rast"] = True
         return stats[chave]
 
-    # Agendamentos a fazer (esta semana e próxima semana)
+    # Agendamentos a fazer (esta semana e próxima semana — inclui Pré-agendadas)
     for ag in todos_agendamentos:
-        if ag.get("status") != "Agendada":
+        if not agendamento_ativo(ag):
             continue
         dt_iso = str(ag.get("data_agendamento", ""))[:10]
         if not dt_iso:
@@ -4405,7 +4534,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                     info_d["qtd"] += 1
         else:
             for ag in todos_agendamentos:
-                if ag.get("status") != "Agendada":
+                if not agendamento_ativo(ag):
                     continue
                 if (ag.get("empresa_nome") or "Sem empresa").strip() != f_emp:
                     continue
@@ -4615,7 +4744,7 @@ def tela_agenda():
             data_default_novo = proximo_dia_util_atendimento(hoje)
 
         with st.container(border=True):
-            st.markdown("**📅 Novo Agendamento (Seg a Sáb • 07:00 às 19:00)**")
+            st.markdown("**📅 Novo Agendamento (Seg a Sáb • 07:00 às 17:30 • Almoço 11:30–13:00)**")
             if nomes_empresas:
                 empresa_sel = st.selectbox("Empresa", nomes_empresas, key=f"ag_emp_{ver}")
                 emp_obj = mapa_empresas.get(empresa_sel, {})
@@ -4657,14 +4786,14 @@ def tela_agenda():
                 hora_escolhida_fmt = hora_sel_op
 
             if data_ag.weekday() == 6:
-                st.error("⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 19:00.")
+                st.error("⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30.")
             elif disponiveis_data:
-                st.caption(f"🟢 {len(disponiveis_data)} horário(s) livre(s) em {data_ag.strftime('%d/%m/%Y')}: {', '.join(disponiveis_data)}")
+                st.caption(f"🟢 {len(disponiveis_data)} janela(s) livre(s) em {data_ag.strftime('%d/%m/%Y')}: {', '.join(disponiveis_data)}")
             else:
-                st.warning(f"Todos os horários padrão (07:00 às 19:00) estão preenchidos em {data_ag.strftime('%d/%m/%Y')}.")
+                st.warning(f"Todas as janelas padrão (07:00 às 17:30) estão preenchidas em {data_ag.strftime('%d/%m/%Y')}.")
 
-            if hora_escolhida_fmt in ocupados_data:
-                st.error(f"⛔ O horário **{hora_escolhida_fmt}** em **{data_ag.strftime('%d/%m/%Y')}** já está preenchido!")
+            if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
+                st.error(f"⛔ O horário **{hora_escolhida_fmt}** em **{data_ag.strftime('%d/%m/%Y')}** entra em conflito com outra janela de 1h30 já ocupada!")
 
             if st.button("📅 Salvar na Agenda", key=f"btn_salvar_ag_{ver}", type="primary", use_container_width=True):
                 if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
@@ -4676,7 +4805,7 @@ def tela_agenda():
                     else:
                         conflito = verificar_conflito_horario(data_ag.isoformat(), hora_escolhida_fmt)
                         if conflito:
-                            st.error(f"⛔ Não é possível agendar! Já existe um atendimento em **{data_ag.strftime('%d/%m/%Y')}** às **{hora_escolhida_fmt}** ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
+                            st.error(f"⛔ Não é possível agendar! Já existe um atendimento em **{data_ag.strftime('%d/%m/%Y')}** às **{conflito.get('hora_agendamento', hora_escolhida_fmt)}** ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')}).")
                         else:
                             payload_novo = {
                                 "empresa_id": None,
@@ -4766,7 +4895,7 @@ def tela_agenda():
                 ags_f = sorted(
                     [
                         ag for ag in todos_agendamentos
-                        if ag.get("status") == "Agendada"
+                        if agendamento_ativo(ag)
                         and (ag.get("empresa_nome") or "Sem empresa").strip() == f_emp
                         and f_ini <= str(ag.get("data_agendamento", ""))[:10] <= f_fim
                         and (not f_dia_foco or str(ag.get("data_agendamento", ""))[:10] == f_dia_foco)
@@ -4808,7 +4937,7 @@ def tela_agenda():
 
     distancias_dia = calcular_distancias_em_lote(ponto_base, ags_do_dia)
     todos_com_dist = sorted([(ag, distancias_dia[ag["id"]]) for ag in ags_do_dia if ag["id"] in distancias_dia], key=lambda par: par[1]["km"])
-    pendentes_com_dist = [(ag, d) for ag, d in todos_com_dist if ag.get("status") == "Agendada"]
+    pendentes_com_dist = [(ag, d) for ag, d in todos_com_dist if agendamento_ativo(ag)]
     id_mais_proximo = pendentes_com_dist[0][0]["id"] if pendentes_com_dist else None
     dist_mais_proximo = pendentes_com_dist[0][1] if pendentes_com_dist else None
     horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos, data_ref.isoformat())
@@ -4857,9 +4986,9 @@ def tela_agenda():
 
     if not ags_do_dia:
         if data_ref.weekday() == 6:
-            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 19:00).")
+            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 17:30).")
         else:
-            st.info("Nenhum agendamento para este dia — todos os horários (07:00 às 19:00) estão livres.")
+            st.info("Nenhum agendamento para este dia — todas as janelas de 1h30 (07:00 às 17:30) estão livres.")
     else:
         for ag in ags_do_dia:
             render_card_agendamento(
@@ -4888,7 +5017,7 @@ def tela_ordem_servico():
 
     todos_ags = carregar_agendamentos(apenas_agendadas=False)
     mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(todos_ags)
-    agendadas = [a for a in todos_ags if a.get("status") == "Agendada"]
+    agendadas = [a for a in todos_ags if agendamento_ativo(a)]
     atrasadas_frust = [a for a in todos_ags if a.get("status") == "Frustrada" or agendamento_esta_atrasado(a)]
 
     termo_os = st.text_input(
@@ -4900,7 +5029,7 @@ def tela_ordem_servico():
 
     if termo_os:
         vistorias = carregar_vistorias()
-        ags_encontradas = [a for a in todos_ags if a.get("status") in ("Agendada", "Frustrada") and corresponde_busca(a, termo_os)]
+        ags_encontradas = [a for a in todos_ags if (agendamento_ativo(a) or a.get("status") == "Frustrada") and corresponde_busca(a, termo_os)]
         os_encontradas = [v for v in vistorias if corresponde_busca(v, termo_os)]
         total_achados = len(ags_encontradas) + len(os_encontradas)
 
@@ -4910,711 +5039,4 @@ def tela_ordem_servico():
         )
 
         if total_achados == 0:
-            st.info(f"Nenhuma OS encontrada com '{termo_os}'. Tente outro trecho de placa, veículo ou cliente.")
-        else:
-            if ags_encontradas:
-                st.markdown(f"#### 📌 Agendadas / Pendentes ({len(ags_encontradas)})")
-                dists_busca = calcular_distancias_em_lote(ponto_base, ags_encontradas)
-                for ag in ags_encontradas:
-                    render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_busca", ponto_base=ponto_base, dist_info=dists_busca.get(ag["id"]), mostrar_data=True)
-            if os_encontradas:
-                st.markdown(f"#### ✅ Concluídas ({len(os_encontradas)})")
-                for v in os_encontradas:
-                    _render_card_os_concluida(v, mapa_empresas, nomes_empresas, prefixo="os_busca_conc", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
-        return
-
-    qtd_af = len(atrasadas_frust)
-    lbl_af = f"Atrasadas ({qtd_af})" if qtd_af else "Atrasadas"
-
-    s1, s2, s3, s4 = st.columns(4)
-    for idx, (col, chave_sub, rotulo_sub) in enumerate([(s1, "OS do Dia", "OS do Dia"), (s2, "Próximas OS", "Próximas"), (s3, "Atrasadas / Frustradas", lbl_af), (s4, "Histórico de OS", "Histórico")]):
-        with col:
-            if idx == 0:
-                render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
-            if st.button(rotulo_sub, key=f"sub_os_{chave_sub}", type="primary" if st.session_state.os_subaba == chave_sub else "secondary", use_container_width=True):
-                st.session_state.os_subaba = chave_sub
-                st.session_state.os_card_aberto_id = None
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.os_concl_aberto_id = None
-                st.rerun()
-
-    if st.session_state.os_subaba == "OS do Dia":
-        vistorias = carregar_vistorias()
-        ags_hoje = [a for a in todos_ags if str(a.get("data_agendamento", ""))[:10] == hoje.isoformat() and a.get("status") in ("Agendada", "Frustrada")]
-        concl_hoje = [v for v in vistorias if str(v.get("data_vistoria", ""))[:10] == hoje.isoformat()]
-        render_html(f'<div class="cv-day-summary-slim">📌 OS de Hoje ({hoje.strftime("%d/%m")}) • {len(ags_hoje)} pendente(s) • {len(concl_hoje)} concluída(s)</div>')
-
-        if not ags_hoje:
-            st.info("Nenhuma Ordem de Serviço pendente na agenda de hoje.")
-        else:
-            dists_hoje = calcular_distancias_em_lote(ponto_base, ags_hoje)
-            ordenados_h = sorted([(a["id"], dists_hoje[a["id"]]) for a in ags_hoje if a["id"] in dists_hoje and a.get("status") == "Agendada"], key=lambda x: x[1]["km"])
-            id_prox_h = ordenados_h[0][0] if ordenados_h else None
-            for ag in ags_hoje:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_hoje", ponto_base=ponto_base, dist_info=dists_hoje.get(ag["id"]), eh_mais_proximo=(ag["id"] == id_prox_h), mostrar_data=False)
-
-        if concl_hoje:
-            st.markdown(f"#### ✅ Concluídas Hoje ({len(concl_hoje)})")
-            for v in concl_hoje:
-                _render_card_os_concluida(v, mapa_empresas, nomes_empresas, prefixo="os_dia_conc", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
-
-    elif st.session_state.os_subaba == "Próximas OS":
-        proximas = [a for a in agendadas if str(a.get("data_agendamento", ""))[:10] > hoje.isoformat()]
-        render_html(f'<div class="cv-day-summary-slim">📆 Próximas Ordens de Serviço • {len(proximas)} agendada(s)</div>')
-        if not proximas:
-            st.info("Nenhuma Ordem de Serviço futura agendada.")
-        else:
-            dists_prox = calcular_distancias_em_lote(ponto_base, proximas)
-            for ag in proximas:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_prox", ponto_base=ponto_base, dist_info=dists_prox.get(ag["id"]), mostrar_data=True)
-
-    elif st.session_state.os_subaba == "Atrasadas / Frustradas":
-        render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas ou Frustradas • {len(atrasadas_frust)} pendência(s)</div>')
-        if not atrasadas_frust:
-            st.success("Nenhuma Ordem de Serviço atrasada ou frustrada!")
-        else:
-            dists_af = calcular_distancias_em_lote(ponto_base, atrasadas_frust)
-            for ag in atrasadas_frust:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_atraso", ponto_base=ponto_base, dist_info=dists_af.get(ag["id"]), mostrar_data=True)
-
-    else:
-        vistorias = carregar_vistorias()
-        render_html(f'<div class="cv-day-summary-slim">🗂️ Histórico de Ordens de Serviço • {len(vistorias)} registro(s)</div>')
-        if not vistorias:
-            st.info("Nenhuma Ordem de Serviço concluída ainda.")
-        else:
-            for v in vistorias:
-                _render_card_os_concluida(v, mapa_empresas, nomes_empresas, prefixo="os_hist", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
-
-    render_html('<div class="cv-card-sep"></div>')
-    if not st.session_state.mostrar_nova_os:
-        render_html('<span class="marker-lavender marker-hidden"></span>')
-    if st.button("▲ Fechar Nova Ordem de Serviço" if st.session_state.mostrar_nova_os else "+ Nova Ordem de Serviço (Avulsa)", key="btn_toggle_nova_os", type="primary" if st.session_state.mostrar_nova_os else "secondary", use_container_width=True):
-        st.session_state.mostrar_nova_os = not st.session_state.mostrar_nova_os
-        st.rerun()
-
-    if st.session_state.mostrar_nova_os:
-        render_formulario_os(mapa_empresas, nomes_empresas, chave_prefixo="avulsa", ag=None)
-
-
-def _render_card_os_concluida(v: dict, mapa_empresas: dict, nomes_empresas: list, prefixo: str, mapa_wa_id: dict = None, mapa_wa_placa: dict = None):
-    st_pg = v.get("status_pagamento", "Pendente")
-    badge = "cv-badge-green" if st_pg == "Recebido" else ("cv-badge-amber" if st_pg == "Sem Cobrança" else "cv-badge-purple")
-    valor_str = "Sem cobrança" if st_pg == "Sem Cobrança" else fmt_moeda(v.get("valor", 0))
-    cli_txt = f"👤 {esc(v['cliente_nome'])} • " if v.get("cliente_nome") else ""
-    emp_inline = html_empresa_inline(v["empresa_nome"], mapa_empresas)
-    end_txt = f"<div class='cv-card-sub'>📍 {esc(v['endereco'])}</div>" if v.get("endereco") else ""
-    uid = f"{prefixo}_{v['id']}"
-    aberto = st.session_state.os_concl_aberto_id == uid
-
-    oferta_html = ""
-    if eh_servico_vistoria(v, mapa_empresas):
-        tel_cli = buscar_whatsapp_os(v, mapa_wa_id or {}, mapa_wa_placa or {})
-        msg_oferta = mensagem_oferta_rastreador(v.get("cliente_nome", ""), v.get("veiculo", ""), v.get("placa", ""), v.get("data_vistoria", ""))
-        wa_oferta_url = link_whatsapp_com_fallback(tel_cli, msg_oferta)
-        oferta_html = f'<div class="cv-card-links-row"><a class="wa-btn-wide" href="{wa_oferta_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a></div>'
-
-    render_html(
-        f"""
-        <div class="cv-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <span class="cv-card-title">OS #{v['id']} • {esc(v['veiculo'])} ({esc(v['placa'])})</span>
-                <span class="{badge}">{esc(st_pg)}</span>
-            </div>
-            <div class="cv-card-sub">
-                {cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} •
-                <strong style="color:var(--text);">{valor_str}</strong>
-            </div>
-            {end_txt}
-            {oferta_html}
-        </div>
-        """
-    )
-
-    render_html('<span class="marker-drawer marker-hidden"></span>')
-    if st.button("▲ Fechar detalhes" if aberto else "📷 Ver foto / Editar ▾", key=f"btn_open_{uid}", use_container_width=True):
-        st.session_state.os_concl_aberto_id = None if aberto else uid
-        st.rerun()
-
-    if aberto:
-        with st.container(border=True):
-            if v.get("cliente_nome"):
-                st.write(f"**Cliente:** {v['cliente_nome']}")
-            if uid in st.session_state.fotos_abertas:
-                foto_b64 = carregar_foto_os(v["id"])
-                if foto_b64:
-                    st.image(base64_para_bytes(foto_b64), width=260)
-                else:
-                    st.caption("Sem foto anexada nesta OS.")
-            else:
-                if st.button("📷 Ver foto anexada", key=f"ver_foto_{uid}"):
-                    st.session_state.fotos_abertas.add(uid)
-                    st.rerun()
-            render_editor_os(v, mapa_empresas, nomes_empresas, prefixo_key=prefixo)
-
-
-# =========================================================
-# TELA 4: EMPRESAS PARCEIRAS (COM UPLOAD DE LOGO / SÍMBOLO)
-# =========================================================
-def tela_empresas():
-    mostrar_aviso_pendente()
-    ver = st.session_state.form_emp_ver
-    empresas = carregar_empresas()
-    mapa_empresas = {e["nome"]: e for e in empresas}
-    render_html(f'<div class="cv-day-summary-slim">🤝 Empresas Parceiras • {len(empresas)} cadastrada(s)</div>')
-
-    if not empresas:
-        st.info("Nenhuma empresa cadastrada ainda. Adicione a primeira abaixo.")
-    else:
-        for emp in empresas:
-            wa_url = link_whatsapp(emp.get("whatsapp", ""))
-            wa_html = f'<a class="wa-btn" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
-            cat_emp = emp.get("categoria_servico") or "Vistoria"
-            sem_fin_emp = bool(emp.get("sem_financeiro"))
-            tipos_label = emp.get("tipo_vistoria") or opcoes_por_categoria(cat_emp)[0]
-            cat_badge = '<span class="cv-badge-red">📡 Rastreamento</span>' if cat_emp == "Rastreamento" else '<span class="cv-badge-purple">🔍 Vistoria</span>'
-            fin_txt = "Somente Agenda (Sem Cobrança)" if sem_fin_emp else f"Paga dia {int(emp.get('dia_pagamento') or 15):02d} • {fmt_moeda(emp.get('valor_padrao', 0))}"
-            titulo_emp_html = html_titulo_empresa(emp["nome"], mapa_empresas)
-            aberto = st.session_state.emp_edit_aberto_id == emp["id"]
-
-            render_html(
-                f"""
-                <div class="cv-card">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-                        <div style="flex:1;min-width:180px;">
-                            <div>{titulo_emp_html}</div>
-                            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;">
-                                {cat_badge}
-                                <span class="cv-badge-amber">{esc(tipos_label)}</span>
-                            </div>
-                            <div class="cv-card-sub">Resp.: {esc(emp.get('responsavel') or '-')} • {fin_txt}</div>
-                        </div>
-                        <div>{wa_html}</div>
-                    </div>
-                </div>
-                """
-            )
-
-            render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("▲ Fechar edição" if aberto else "⚙️ Editar / Excluir ▾", key=f"toggle_emp_edit_{emp['id']}", use_container_width=True):
-                st.session_state.emp_edit_aberto_id = None if aberto else emp["id"]
-                st.rerun()
-
-            if aberto:
-                with st.container(border=True):
-                    e_nome = st.text_input("Nome da Empresa", value=emp["nome"], key=f"ee_nome_{emp['id']}_{ver}")
-                    e_cat = st.radio("Serviço que a empresa presta", CATEGORIAS_EMPRESA, index=CATEGORIAS_EMPRESA.index(cat_emp) if cat_emp in CATEGORIAS_EMPRESA else 0, horizontal=True, key=f"ee_cat_{emp['id']}_{ver}")
-                    e_opcoes = opcoes_por_categoria(e_cat)
-                    e_tipos = st.multiselect("Tipo de Serviço" if e_cat == "Rastreamento" else "Tipo de Vistoria", e_opcoes, default=parse_tipos_empresa(emp.get("tipo_vistoria"), e_cat), key=f"ee_tipos_{emp['id']}_{ver}_{e_cat}")
-                    e_sem_fin = st.checkbox("Sem controle financeiro (apenas agenda)", value=sem_fin_emp if e_cat == cat_emp else (e_cat == "Rastreamento"), key=f"ee_semfin_{emp['id']}_{ver}_{e_cat}")
-
-                    st.markdown("**Logo / Símbolo da Empresa (opcional)**")
-                    logo_atual = (emp.get("logo_base64") or "").strip()
-                    if logo_atual:
-                        lc1, lc2 = st.columns([0.9, 3.1])
-                        with lc1:
-                            try:
-                                st.image(base64_para_bytes(logo_atual), width=48)
-                            except Exception:
-                                pass
-                        with lc2:
-                            e_remover_logo = st.checkbox("Remover logo atual", value=False, key=f"ee_remlogo_{emp['id']}_{ver}")
-                    else:
-                        e_remover_logo = False
-
-                    e_logo_up = st.file_uploader(
-                        "Anexar ou trocar símbolo (PNG ou JPG)",
-                        type=["png", "jpg", "jpeg", "webp"],
-                        key=f"ee_logo_{emp['id']}_{ver}",
-                    )
-                    if e_logo_up is not None:
-                        st.image(e_logo_up, width=52)
-
-                    e_resp = st.text_input("Nome do Responsável", value=emp.get("responsavel") or "", key=f"ee_resp_{emp['id']}_{ver}")
-                    e_wa = st.text_input("Celular (WhatsApp)", value=emp.get("whatsapp") or "", key=f"ee_wa_{emp['id']}_{ver}")
-
-                    if not e_sem_fin:
-                        ec1, ec2 = st.columns(2)
-                        with ec1:
-                            e_dia = st.number_input("Dia do Pagamento", 1, 31, int(emp.get("dia_pagamento") or 15), key=f"ee_dia_{emp['id']}_{ver}")
-                        with ec2:
-                            e_val = st.number_input("Valor Padrão (R$)", min_value=0.0, value=float(emp.get("valor_padrao") or 0.0), step=1.0, format="%.2f", key=f"ee_val_{emp['id']}_{ver}")
-                    else:
-                        e_dia, e_val = 15, 0.0
-
-                    b1, b2 = st.columns([2.0, 1.0])
-                    with b1:
-                        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                        if st.button("💾 Salvar Alterações", key=f"ee_save_{emp['id']}_{ver}", type="primary", use_container_width=True):
-                            nova_logo_b64 = None if e_remover_logo else (logo_atual or None)
-                            if e_logo_up is not None:
-                                try:
-                                    nova_logo_b64 = comprimir_logo_para_base64(e_logo_up)
-                                except Exception as err_l:
-                                    st.error(f"Erro ao processar a logo: {err_l}")
-                                    nova_logo_b64 = logo_atual or None
-                            try:
-                                supabase.table("vistorias_empresas").update(
-                                    {
-                                        "nome": e_nome.strip(),
-                                        "categoria_servico": e_cat,
-                                        "tipo_vistoria": ", ".join(e_tipos) if e_tipos else e_opcoes[0],
-                                        "sem_financeiro": bool(e_sem_fin),
-                                        "responsavel": e_resp.strip(),
-                                        "whatsapp": e_wa.strip(),
-                                        "dia_pagamento": int(e_dia),
-                                        "valor_padrao": float(e_val),
-                                        "logo_base64": nova_logo_b64,
-                                    }
-                                ).eq("id", emp["id"]).execute()
-                                limpar_cache_empresas()
-                                st.session_state.emp_edit_aberto_id = None
-                                st.session_state.form_emp_ver += 1
-                                st.session_state.aviso_sucesso = f"Alterações de '{e_nome.strip()}' salvas!"
-                                st.rerun()
-                            except Exception as e:
-                                if "logo_base64" in str(e):
-                                    st.error("Rode o comando SQL no Supabase para criar a coluna `logo_base64` na tabela `vistorias_empresas`.")
-                                else:
-                                    st.error(f"Erro ao salvar alterações: {e}")
-                    with b2:
-                        render_html('<span class="marker-red marker-hidden"></span>')
-                        if st.button("🗑️ Excluir", key=f"ee_del_{emp['id']}_{ver}", use_container_width=True):
-                            supabase.table("vistorias_empresas").delete().eq("id", emp["id"]).execute()
-                            limpar_cache_empresas()
-                            st.session_state.emp_edit_aberto_id = None
-                            st.session_state.form_emp_ver += 1
-                            st.session_state.aviso_sucesso = f"Empresa '{emp['nome']}' removida."
-                            st.rerun()
-
-            render_html('<div class="cv-card-sep"></div>')
-
-    abrir_novo_emp = st.session_state.mostrar_nova_emp or (not empresas)
-    if not abrir_novo_emp:
-        render_html('<span class="marker-lavender marker-hidden"></span>')
-    if st.button("▲ Fechar Nova Empresa" if abrir_novo_emp else "+ Adicionar Nova Empresa", key="btn_toggle_nova_emp", type="primary" if abrir_novo_emp else "secondary", use_container_width=True):
-        st.session_state.mostrar_nova_emp = not abrir_novo_emp
-        st.rerun()
-
-    if abrir_novo_emp:
-        with st.container(border=True):
-            st.markdown("**🤝 Nova Empresa Parceira**")
-            nome = st.text_input("Nome da Empresa", key=f"emp_nome_{ver}")
-            categoria_sel = st.radio("Serviço que a empresa presta", CATEGORIAS_EMPRESA, horizontal=True, key=f"emp_cat_{ver}")
-            if categoria_sel == "Rastreamento":
-                tipos_sel = st.multiselect("Tipo de Serviço", TIPOS_RASTREAMENTO_OPCOES, default=TIPOS_RASTREAMENTO_OPCOES, key=f"emp_tipos_ras_{ver}")
-                sem_fin = st.checkbox("Sem controle financeiro (apenas agenda de horários, sem cobrança)", value=True, key=f"emp_semfin_ras_{ver}")
-            else:
-                tipos_sel = st.multiselect("Tipo de Vistoria", TIPOS_VISTORIA_OPCOES, default=["Cautelar"], key=f"emp_tipos_vis_{ver}")
-                sem_fin = st.checkbox("Sem controle financeiro (apenas agenda)", value=False, key=f"emp_semfin_vis_{ver}")
-
-            logo_up_nova = st.file_uploader(
-                "Logo / Símbolo da Empresa (opcional — PNG ou JPG)",
-                type=["png", "jpg", "jpeg", "webp"],
-                key=f"emp_logo_{ver}",
-            )
-            if logo_up_nova is not None:
-                st.image(logo_up_nova, width=52)
-
-            responsavel = st.text_input("Nome do Responsável", key=f"emp_resp_{ver}")
-            whatsapp = st.text_input("Celular (WhatsApp)", key=f"emp_wa_{ver}")
-
-            if not sem_fin:
-                c1, c2 = st.columns(2)
-                with c1:
-                    dia_pagamento = st.number_input("Dia do Pagamento", 1, 31, 15, step=1, key=f"emp_dia_{ver}")
-                with c2:
-                    valor_padrao = st.number_input("Valor Padrão (R$)", min_value=0.0, value=0.0, step=1.0, format="%.2f", key=f"emp_val_{ver}")
-            else:
-                dia_pagamento, valor_padrao = 15, 0.0
-
-            if st.button("+ Salvar Empresa", key=f"btn_salvar_emp_{ver}", type="primary", use_container_width=True):
-                if not nome.strip():
-                    st.warning("Informe o nome da empresa.")
-                else:
-                    logo_nova_b64 = None
-                    if logo_up_nova is not None:
-                        try:
-                            logo_nova_b64 = comprimir_logo_para_base64(logo_up_nova)
-                        except Exception as err_l:
-                            st.error(f"Erro ao processar a logo: {err_l}")
-                            return
-                    try:
-                        supabase.table("vistorias_empresas").insert(
-                            {
-                                "nome": nome.strip(),
-                                "categoria_servico": categoria_sel,
-                                "tipo_vistoria": ", ".join(tipos_sel) if tipos_sel else opcoes_por_categoria(categoria_sel)[0],
-                                "sem_financeiro": bool(sem_fin),
-                                "responsavel": responsavel.strip(),
-                                "whatsapp": whatsapp.strip(),
-                                "dia_pagamento": int(dia_pagamento),
-                                "valor_padrao": float(valor_padrao),
-                                "logo_base64": logo_nova_b64,
-                            }
-                        ).execute()
-                        limpar_cache_empresas()
-                        st.session_state.mostrar_nova_emp = False
-                        st.session_state.form_emp_ver += 1
-                        st.session_state.aviso_sucesso = f"Empresa '{nome.strip()}' cadastrada com sucesso!"
-                        st.rerun()
-                    except Exception as e:
-                        if "logo_base64" in str(e):
-                            st.error("Rode o comando SQL no Supabase para criar a coluna `logo_base64` na tabela `vistorias_empresas`.")
-                        else:
-                            st.error(f"Erro ao salvar empresa: {e}")
-
-
-# =========================================================
-# TELA 5: FINANCEIRO (COM LOGOS DAS EMPRESAS)
-# =========================================================
-def tela_financeiro():
-    mostrar_aviso_pendente()
-
-    nav1, nav2, nav3 = st.columns([0.8, 3.4, 0.8])
-    with nav1:
-        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-        if st.button("◀", key="mes_ant", use_container_width=True):
-            if st.session_state.fin_mes == 1:
-                st.session_state.fin_mes, st.session_state.fin_ano = 12, st.session_state.fin_ano - 1
-            else:
-                st.session_state.fin_mes -= 1
-            st.session_state.fin_edit_aberto_id = None
-            st.rerun()
-    with nav2:
-        titulo_mes = f"{MESES_PT[st.session_state.fin_mes]} {st.session_state.fin_ano}"
-        render_html(f'<div class="cv-month-bar">📅 {titulo_mes}</div>')
-    with nav3:
-        if st.button("▶", key="mes_prox", use_container_width=True):
-            if st.session_state.fin_mes == 12:
-                st.session_state.fin_mes, st.session_state.fin_ano = 1, st.session_state.fin_ano + 1
-            else:
-                st.session_state.fin_mes += 1
-            st.session_state.fin_edit_aberto_id = None
-            st.rerun()
-
-    vistorias = [v for v in carregar_vistorias(st.session_state.fin_ano, st.session_state.fin_mes) if v.get("status_pagamento") != "Sem Cobrança"]
-    empresas = carregar_empresas()
-    nomes_empresas = [e["nome"] for e in empresas]
-    mapa_empresas = {e["nome"]: e for e in empresas}
-    dias_pgto = {e["nome"]: int(e.get("dia_pagamento") or 15) for e in empresas}
-
-    pendentes = [v for v in vistorias if v.get("status_pagamento") != "Recebido"]
-    recebidas = [v for v in vistorias if v.get("status_pagamento") == "Recebido"]
-    total_pendente = sum(float(v.get("valor") or 0) for v in pendentes)
-    total_recebido = sum(float(v.get("valor") or 0) for v in recebidas)
-
-    render_html(
-        f"""
-        <div class="cv-hero-purple">
-            <div class="cv-hero-label">💼 Total Líquido a Receber</div>
-            <div class="cv-hero-value">{fmt_moeda(total_pendente)}</div>
-            <div class="cv-hero-sub">{len(vistorias)} Vistorias Faturáveis • {len(pendentes)} OS Pendentes</div>
-            <div class="cv-pill-row">
-                <span class="cv-pill-light">Pendente: {fmt_moeda(total_pendente)}</span>
-                <span class="cv-pill-green">✓ Já Recebido: {fmt_moeda(total_recebido)}</span>
-            </div>
-        </div>
-        """
-    )
-
-    st.markdown("#### A Receber por Empresa")
-    grupos_pend = {}
-    for v in pendentes:
-        grupos_pend.setdefault(v["empresa_nome"], []).append(v)
-
-    if not grupos_pend:
-        st.info("Nenhum valor pendente de recebimento neste mês.")
-    else:
-        for emp_nome, lista_os in sorted(grupos_pend.items()):
-            qtd = len(lista_os)
-            soma = sum(float(x.get("valor") or 0) for x in lista_os)
-            media = soma / qtd if qtd else 0
-            dia_p = dias_pgto.get(emp_nome, 15)
-            badge_cls = "cv-badge-purple" if dia_p == 15 else "cv-badge-red"
-            titulo_emp_html = html_titulo_empresa(emp_nome, mapa_empresas)
-            uid_pend = f"pend_{emp_nome}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
-            aberto_p = st.session_state.fin_edit_aberto_id == uid_pend
-
-            render_html(
-                f"""
-                <div class="cv-card">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                            {titulo_emp_html}
-                            <span class="{badge_cls}">Paga dia {dia_p:02d}</span>
-                        </div>
-                        <span style="font-weight:800;font-size:1.12rem;color:var(--text);">{fmt_moeda(soma)}</span>
-                    </div>
-                    <div class="cv-card-sub" style="margin-top:6px;">{qtd} vistoria(s) concluída(s) • {fmt_moeda(media)} por OS</div>
-                </div>
-                """
-            )
-
-            col_baixa, col_pdf = st.columns([3.0, 1.0])
-            with col_baixa:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                render_html('<span class="marker-green marker-hidden"></span>')
-                if st.button("✓ Marcar como Recebido", key=f"baixar_{uid_pend}", use_container_width=True):
-                    supabase.table("vistorias").update({"status_pagamento": "Recebido", "data_recebimento": hoje_br().isoformat()}).in_("id", [x["id"] for x in lista_os]).execute()
-                    limpar_cache_vistorias()
-                    st.session_state.fin_edit_aberto_id = None
-                    st.session_state.aviso_sucesso = f"Baixa registrada para {emp_nome}!"
-                    st.rerun()
-            with col_pdf:
-                if PDF_DISPONIVEL:
-                    nome_arq = re.sub(r"\W+", "_", emp_nome)
-                    st.download_button("📄 PDF", data=gerar_pdf_lote(lista_os, titulo_mes, emp_nome), file_name=f"cobranca_{nome_arq}_{st.session_state.fin_mes:02d}.pdf", mime="application/pdf", key=f"pdf_p_{uid_pend}", use_container_width=True)
-
-            render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("▲ Fechar edição de OS" if aberto_p else f"⚙️ Editar / Excluir OS ({qtd}) ▾", key=f"toggle_{uid_pend}", use_container_width=True):
-                st.session_state.fin_edit_aberto_id = None if aberto_p else uid_pend
-                st.rerun()
-
-            if aberto_p:
-                with st.container(border=True):
-                    for os_item in lista_os:
-                        render_editor_os(os_item, mapa_empresas, nomes_empresas, prefixo_key="fin_pend")
-
-            render_html('<div class="cv-card-sep"></div>')
-
-    st.markdown("#### Pagamentos Recebidos")
-    grupos_rec = {}
-    for v in recebidas:
-        grupos_rec.setdefault(v["empresa_nome"], []).append(v)
-
-    if not grupos_rec:
-        st.caption("Nenhuma baixa registrada neste mês ainda.")
-    else:
-        for emp_nome, lista_os in sorted(grupos_rec.items()):
-            qtd = len(lista_os)
-            soma = sum(float(x.get("valor") or 0) for x in lista_os)
-            media = soma / qtd if qtd else 0
-            datas_rec = [x.get("data_recebimento") for x in lista_os if x.get("data_recebimento")]
-            dt_label = fmt_data_curta(max(datas_rec)) if datas_rec else "-"
-            titulo_rec_html = html_titulo_empresa(emp_nome, mapa_empresas, titulo_cls="cv-card-green-title")
-            uid_rec = f"rec_{emp_nome}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
-            aberto_r = st.session_state.fin_edit_aberto_id == uid_rec
-
-            render_html(
-                f"""
-                <div class="cv-card-green">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                            {titulo_rec_html}
-                            <span class="cv-badge-green">✓ Recebido em {dt_label}</span>
-                        </div>
-                        <span class="cv-card-green-title">{fmt_moeda(soma)}</span>
-                    </div>
-                    <div class="cv-card-green-sub">{qtd} vistoria(s) • {fmt_moeda(media)} por OS</div>
-                </div>
-                """
-            )
-
-            render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("▲ Fechar gerenciamento" if aberto_r else "⚙️ Gerenciar / Desfazer baixa ▾", key=f"toggle_{uid_rec}", use_container_width=True):
-                st.session_state.fin_edit_aberto_id = None if aberto_r else uid_rec
-                st.rerun()
-
-            if aberto_r:
-                with st.container(border=True):
-                    render_html('<span class="marker-red marker-hidden"></span>')
-                    if st.button(f"↩️ Desfazer baixa de {emp_nome}", key=f"estornar_{uid_rec}", use_container_width=True):
-                        supabase.table("vistorias").update({"status_pagamento": "Pendente", "data_recebimento": None}).in_("id", [x["id"] for x in lista_os]).execute()
-                        limpar_cache_vistorias()
-                        st.session_state.fin_edit_aberto_id = None
-                        st.session_state.aviso_sucesso = f"Baixa de {emp_nome} desfeita."
-                        st.rerun()
-                    st.markdown("---")
-                    for os_item in lista_os:
-                        render_editor_os(os_item, mapa_empresas, nomes_empresas, prefixo_key="fin_rec")
-
-            render_html('<div class="cv-card-sep"></div>')
-
-    if PDF_DISPONIVEL and vistorias:
-        render_html('<div class="cv-card-sep"></div>')
-        st.download_button("📄 Baixar Relatório Mensal em PDF", data=gerar_pdf_lote(vistorias, titulo_mes, "Todas (Financeiro)"), file_name=f"financeiro_{st.session_state.fin_ano}_{st.session_state.fin_mes:02d}.pdf", mime="application/pdf", use_container_width=True)
-
-
-# =========================================================
-# TELA 6: PDF (COM BUSCA INTELIGENTE + LOGOS + OFERTA)
-# =========================================================
-def tela_pdf():
-    mostrar_aviso_pendente()
-
-    if not PDF_DISPONIVEL:
-        st.warning("Adicione `fpdf2` no seu arquivo `requirements.txt` para habilitar o download de PDFs.")
-
-    todas = carregar_vistorias()
-    empresas = carregar_empresas()
-    nomes_empresas = [e["nome"] for e in empresas]
-    mapa_empresas = {e["nome"]: e for e in empresas}
-    mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(carregar_agendamentos(apenas_agendadas=False))
-
-    if not todas:
-        st.info("Nenhuma vistoria concluída registrada até o momento.")
-        return
-
-    termo_pdf = st.text_input(
-        "Pesquisar PDF",
-        placeholder="🔍 Pesquisar veículo, placa, cliente ou nº da OS...",
-        label_visibility="collapsed",
-        key="busca_pdf_inteligente",
-    ).strip()
-
-    empresas_unicas = ["Todas"] + sorted({v["empresa_nome"] for v in todas})
-    f1, f2 = st.columns(2)
-    with f1:
-        f_emp = st.selectbox("Empresa", empresas_unicas)
-    with f2:
-        f_status = st.selectbox("Status", ["Todos", "Pendente", "Recebido", "Sem Cobrança"])
-
-    filtradas = [
-        v for v in todas
-        if (f_emp == "Todas" or v["empresa_nome"] == f_emp)
-        and (f_status == "Todos" or v.get("status_pagamento") == f_status)
-        and corresponde_busca(v, termo_pdf)
-    ]
-
-    if PDF_DISPONIVEL and filtradas:
-        st.download_button(f"📥 Baixar PDF em Lote ({len(filtradas)} OS)", data=gerar_pdf_lote(filtradas, "Relatório Filtrado", f_emp), file_name="relatorio_vistorias_lote.pdf", mime="application/pdf", type="primary", use_container_width=True)
-
-    render_html(f'<div class="cv-day-summary-slim">📄 Relatórios em PDF • {len(filtradas)} registro(s)</div>')
-
-    if not filtradas:
-        st.info("Nenhuma OS encontrada com os filtros informados.")
-        return
-
-    for v in filtradas:
-        st_pg = v.get("status_pagamento", "Pendente")
-        badge = "cv-badge-green" if st_pg == "Recebido" else ("cv-badge-amber" if st_pg == "Sem Cobrança" else "cv-badge-purple")
-        val_str = "Sem cobrança" if st_pg == "Sem Cobrança" else fmt_moeda(v.get("valor", 0))
-        cli_txt = f"👤 {esc(v['cliente_nome'])} • " if v.get("cliente_nome") else ""
-        emp_inline = html_empresa_inline(v["empresa_nome"], mapa_empresas)
-        end_txt = f"<div class='cv-card-sub'>📍 {esc(v['endereco'])}</div>" if v.get("endereco") else ""
-        aberto = st.session_state.pdf_card_aberto_id == v["id"]
-
-        oferta_html = ""
-        if eh_servico_vistoria(v, mapa_empresas):
-            tel_cli = buscar_whatsapp_os(v, mapa_wa_id, mapa_wa_placa)
-            msg_oferta = mensagem_oferta_rastreador(v.get("cliente_nome", ""), v.get("veiculo", ""), v.get("placa", ""), v.get("data_vistoria", ""))
-            wa_oferta_url = link_whatsapp_com_fallback(tel_cli, msg_oferta)
-            oferta_html = f'<div class="cv-card-links-row"><a class="wa-btn-wide" href="{wa_oferta_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a></div>'
-
-        render_html(
-            f"""
-            <div class="cv-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                    <span class="cv-card-title">OS #{v['id']} • {esc(v['veiculo'])} ({esc(v['placa'])})</span>
-                    <span class="{badge}">{esc(st_pg)}</span>
-                </div>
-                <div class="cv-card-sub">
-                    {cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} •
-                    <strong style="color:var(--text);">{val_str}</strong>
-                </div>
-                {end_txt}
-                {oferta_html}
-            </div>
-            """
-        )
-
-        render_html('<span class="marker-drawer marker-hidden"></span>')
-        if st.button("▲ Fechar detalhes" if aberto else "📄 Ver foto / PDF / Editar ▾", key=f"toggle_pdf_card_{v['id']}", use_container_width=True):
-            st.session_state.pdf_card_aberto_id = None if aberto else v["id"]
-            st.rerun()
-
-        if aberto:
-            with st.container(border=True):
-                if v.get("cliente_nome"):
-                    st.write(f"**Cliente:** {v['cliente_nome']}")
-
-                p_col1, p_col2 = st.columns(2)
-                chave_foto = f"pdf_{v['id']}"
-                with p_col1:
-                    render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                    if chave_foto in st.session_state.fotos_abertas:
-                        foto_b64 = carregar_foto_os(v["id"])
-                        if foto_b64:
-                            st.image(base64_para_bytes(foto_b64), width=240)
-                        else:
-                            st.caption("Sem foto anexada.")
-                    else:
-                        if st.button("📷 Ver foto anexada", key=f"ver_foto_{chave_foto}", use_container_width=True):
-                            st.session_state.fotos_abertas.add(chave_foto)
-                            st.rerun()
-
-                with p_col2:
-                    if PDF_DISPONIVEL:
-                        if v["id"] in st.session_state.pdfs_prontos:
-                            st.download_button("⬇️ Baixar PDF Individual", data=st.session_state.pdfs_prontos[v["id"]], file_name=f"OS_{v['id']}_{v['placa']}.pdf", mime="application/pdf", key=f"dl_pdf_ind_{v['id']}", type="primary", use_container_width=True)
-                        else:
-                            if st.button("📄 Gerar PDF Individual", key=f"gen_pdf_ind_{v['id']}", type="primary", use_container_width=True):
-                                st.session_state.pdfs_prontos[v["id"]] = gerar_pdf_individual(v, carregar_foto_os(v["id"]))
-                                st.rerun()
-
-                st.markdown("---")
-                render_editor_os(v, mapa_empresas, nomes_empresas, prefixo_key="pdf_tab")
-
-        render_html('<div class="cv-card-sep"></div>')
-
-
-# =========================================================
-# BARRA SUPERIOR E BARRA INFERIOR FIXA
-# =========================================================
-def render_barra_inferior():
-    abas = [
-        ("Agenda", "📅  \nAgenda"),
-        ("Ordem de Serviço", "✅  \nOS"),
-        ("Empresas", "🤝  \nEmpresas"),
-        ("Financeiro", "💰  \nFinanceiro"),
-        ("PDF", "📄  \nPDF"),
-        ("Perfil", "👤  \nPerfil"),
-    ]
-    cols_nav = st.columns(len(abas))
-    for idx, (col, (chave, rotulo)) in enumerate(zip(cols_nav, abas)):
-        with col:
-            if idx == 0:
-                render_html('<span class="cv-bottom-nav-marker marker-hidden"></span>')
-            if st.button(rotulo, key=f"nav_{chave}", type="primary" if st.session_state.pagina == chave else "secondary", use_container_width=True):
-                st.session_state.pagina = chave
-                fechar_paineis_abertos()
-                st.rerun()
-
-
-def main():
-    sincronizar_sessao()
-
-    if not st.session_state.autenticado:
-        tela_login()
-        return
-
-    top1, top2, top3 = st.columns([3.8, 0.55, 0.95])
-    with top1:
-        render_html('<div class="brand-bar cv-top-bar-marker">🚗 Controle de Vistorias</div>')
-    with top2:
-        botao_alternar_tema("app")
-    with top3:
-        if st.button("🚪 Sair", key="btn_sair_app", use_container_width=True):
-            st.session_state.autenticado = False
-            fechar_paineis_abertos()
-            _limpar_token_url()
-            st.rerun()
-
-    if st.session_state.pagina == "Agenda":
-        tela_agenda()
-    elif st.session_state.pagina == "Ordem de Serviço":
-        tela_ordem_servico()
-    elif st.session_state.pagina == "Empresas":
-        tela_empresas()
-    elif st.session_state.pagina == "Financeiro":
-        tela_financeiro()
-    elif st.session_state.pagina == "PDF":
-        tela_pdf()
-    elif st.session_state.pagina == "Perfil":
-        tela_perfil()
-
-    render_barra_inferior()
-
-
-if __name__ == "__main__":
-    main()
+            st.info(f"Nenhuma OS
