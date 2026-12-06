@@ -244,6 +244,7 @@ DEFAULTS_SESSAO = {
     "form_emp_ver": 0,
     "form_ag_ver": 0,
     "form_os_ver": 0,
+    "form_fer_ver": 0,
     "fin_edit_ver": 0,
     "aviso_sucesso": None,
     "aviso_alerta": None,
@@ -271,7 +272,7 @@ def fechar_paineis_abertos():
 
 
 # =========================================================
-# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + RADAR + RESUMO
+# TEMA DINÂMICO (MODO CLARO E MODO ESCURO) + FERIADOS
 # =========================================================
 def aplicar_tema(modo: str):
     if modo == "escuro":
@@ -477,6 +478,22 @@ def aplicar_tema(modo: str):
             box-shadow: none !important;
             margin-bottom: 6px !important;
         }}
+        [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-fer-card-open) {{
+            background-color: var(--green-card-bg) !important;
+            border: 1px solid var(--green-card-border) !important;
+            border-left: 5px solid var(--green) !important;
+            border-radius: 12px !important;
+            box-shadow: none !important;
+            margin-bottom: 6px !important;
+        }}
+        [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-fer-card-closed) {{
+            background-color: var(--surface-soft) !important;
+            border: 1px solid var(--border) !important;
+            border-left: 5px solid var(--red) !important;
+            border-radius: 12px !important;
+            box-shadow: none !important;
+            margin-bottom: 6px !important;
+        }}
 
         [data-baseweb="input"],
         [data-baseweb="base-input"],
@@ -511,6 +528,11 @@ def aplicar_tema(modo: str):
         }}
         [data-testid="stExpander"]:has(.cv-emp-summary-marker) {{
             border-left: 5px solid var(--purple) !important;
+            border-radius: 14px !important;
+            margin-bottom: 10px !important;
+        }}
+        [data-testid="stExpander"]:has(.cv-fer-expander-marker) {{
+            border-left: 5px solid var(--red) !important;
             border-radius: 14px !important;
             margin-bottom: 10px !important;
         }}
@@ -635,6 +657,28 @@ def aplicar_tema(modo: str):
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="stColumn"]:nth-child(2),
         div[data-testid="stHorizontalBlock"]:has(.cv-util-row-marker) > div[data-testid="column"]:nth-child(2) {{
             flex: 0 0 48px !important;
+        }}
+
+        /* LINHA DE CONTROLE DE FERIADO (TOGGLE + EXCLUIR) */
+        div[data-testid="stHorizontalBlock"]:has(.cv-fer-ctrl-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+            margin-top: 4px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-fer-ctrl-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-fer-ctrl-marker) > div[data-testid="column"] {{
+            min-width: 0 !important;
+            width: auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-fer-ctrl-marker) > div:nth-child(1) {{
+            flex: 1 1 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-fer-ctrl-marker) > div:nth-child(2) {{
+            flex: 0 0 46px !important;
         }}
 
         /* DESTAQUE: PRÓXIMO ATENDIMENTO + RADAR PRÓXIMOS DIAS */
@@ -982,6 +1026,26 @@ def aplicar_tema(modo: str):
         div.element-container:has(.marker-cal-today) + div.element-container button p {{
             color: var(--purple-soft-text) !important;
         }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-holiday) + div[data-testid="stElementContainer"] button,
+        div.element-container:has(.marker-cal-holiday) + div.element-container button {{
+            background-color: var(--red-soft-bg) !important;
+            border: 1.5px solid var(--red) !important;
+            color: var(--red-soft-text) !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-holiday) + div[data-testid="stElementContainer"] button p,
+        div.element-container:has(.marker-cal-holiday) + div.element-container button p {{
+            color: var(--red-soft-text) !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-holiday-open) + div[data-testid="stElementContainer"] button,
+        div.element-container:has(.marker-cal-holiday-open) + div.element-container button {{
+            background-color: var(--green-card-bg) !important;
+            border: 1.5px solid var(--green) !important;
+            color: var(--green-card-text) !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-cal-holiday-open) + div[data-testid="stElementContainer"] button p,
+        div.element-container:has(.marker-cal-holiday-open) + div.element-container button p {{
+            color: var(--green-card-text) !important;
+        }}
         div[data-testid="stElementContainer"]:has(.marker-cal-faded) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-cal-faded) + div.element-container button {{
             opacity: 0.46 !important;
@@ -1013,8 +1077,9 @@ def aplicar_tema(modo: str):
             display: flex;
             justify-content: center;
             align-items: center;
-            gap: 14px;
-            font-size: 0.78rem;
+            flex-wrap: wrap;
+            gap: 12px;
+            font-size: 0.76rem;
             font-weight: 600;
             color: var(--muted);
             margin: 4px 0 6px 0;
@@ -1829,10 +1894,73 @@ def agendamento_ativo(ag: dict) -> bool:
     return ag.get("status") in STATUS_ATIVOS
 
 
-def validar_horario_atendimento(data_obj: date, hora_hhmm: str):
-    """Permite agendamentos de segunda a sábado, 07:00 às 16:00 (término 17:30), com pausa de almoço 11:30 às 13:00."""
+# =========================================================
+# FERIADOS E DATAS SEM ATENDIMENTO (COM CHAVE DE LIBERAÇÃO)
+# =========================================================
+@st.cache_data(ttl=120, show_spinner=False)
+def carregar_feriados():
+    try:
+        return supabase.table("vistorias_feriados").select("*").execute().data or []
+    except Exception:
+        return []
+
+
+def limpar_cache_feriados():
+    carregar_feriados.clear()
+
+
+def obter_feriado_data(data_obj: date, feriados: list = None):
+    """Retorna o registro do feriado para uma data (priorizando data específica sobre recorrente)."""
+    lista = feriados if feriados is not None else carregar_feriados()
+    if not lista:
+        return None
+    data_iso = data_obj.isoformat()
+    match_rec = None
+    for f in lista:
+        if not f.get("recorrente"):
+            if str(f.get("data_especifica") or "")[:10] == data_iso:
+                return f
+        else:
+            if int(f.get("mes") or 0) == data_obj.month and int(f.get("dia") or 0) == data_obj.day:
+                match_rec = f
+    return match_rec
+
+
+def feriado_bloqueia_data(data_obj: date, feriados: list = None):
+    """Retorna (True, feriado) se for feriado fechado; (False, feriado_ou_None) se estiver liberado ou não for feriado."""
+    fer = obter_feriado_data(data_obj, feriados)
+    if fer and not bool(fer.get("trabalhar")):
+        return True, fer
+    return False, fer
+
+
+def proxima_ocorrencia_feriado(fer: dict, ref: date) -> date:
+    """Calcula a próxima data a partir de ref para ordenar os feriados em ordem cronológica."""
+    if fer.get("recorrente"):
+        m = int(fer.get("mes") or 1)
+        d = int(fer.get("dia") or 1)
+        for ano_try in (ref.year, ref.year + 1):
+            try:
+                cand = date(ano_try, m, d)
+            except ValueError:
+                cand = date(ano_try, m, min(d, 28))
+            if cand >= ref:
+                return cand
+        return date(ref.year + 1, m, min(d, 28))
+    return parse_data(fer.get("data_especifica"))
+
+
+def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list = None):
+    """Permite agendamentos de segunda a sábado (exceto feriados fechados), 07:00 às 16:00, com almoço 11:30–13:00."""
     if data_obj.weekday() == 6:
         return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30 (último início às 16:00)."
+    bloq_fer, fer = feriado_bloqueia_data(data_obj, feriados)
+    if bloq_fer:
+        return (
+            False,
+            f"⛔ Feriado sem atendimento ({fer.get('descricao', 'Feriado')}). "
+            "Se quiser trabalhar nesta data, ative 'Trabalhar neste feriado' na gaveta de Feriados.",
+        )
     h = parse_hora(hora_hhmm)
     if time(11, 30) <= h < time(13, 0):
         return False, "⛔ Intervalo de almoço (11:30 às 13:00): agende pela manhã (07:00, 08:30 ou 10:00) ou à tarde (13:00, 14:30 ou 16:00)."
@@ -1841,12 +1969,18 @@ def validar_horario_atendimento(data_obj: date, hora_hhmm: str):
     return True, ""
 
 
-def proximo_dia_util_atendimento(data_obj: date) -> date:
-    """Se a data cair no domingo, avança para segunda-feira."""
-    return data_obj + timedelta(days=1) if data_obj.weekday() == 6 else data_obj
+def proximo_dia_util_atendimento(data_obj: date, feriados: list = None) -> date:
+    """Se a data cair no domingo ou em feriado fechado, avança para o próximo dia com expediente."""
+    lista_fer = feriados if feriados is not None else carregar_feriados()
+    d = data_obj
+    for _ in range(15):
+        if d.weekday() != 6 and not feriado_bloqueia_data(d, lista_fer)[0]:
+            return d
+        d += timedelta(days=1)
+    return d
 
 
-def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=None):
+def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=None, feriados: list = None):
     ocupados = sorted(
         {
             normalizar_hora(a.get("hora_agendamento"))
@@ -1856,6 +1990,9 @@ def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=No
             and (ignorar_id is None or a.get("id") != ignorar_id)
         }
     )
+    dt_obj = parse_data(data_iso)
+    if dt_obj.weekday() == 6 or feriado_bloqueia_data(dt_obj, feriados)[0]:
+        return ocupados, []
     disponiveis = [
         h for h in HORARIOS_PADRAO
         if not any(horarios_colidem(h, h_oc) for h_oc in ocupados)
@@ -3147,6 +3284,7 @@ def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefix
 # =========================================================
 def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empresas: list, prefixo: str):
     ver = st.session_state.form_ag_ver
+    feriados_edit = carregar_feriados()
     emp_nome = ag.get("empresa_nome", "")
     emp_info_ag = mapa_empresas.get(emp_nome, {})
     cat_emp_ag = emp_info_ag.get("categoria_servico") or "Vistoria"
@@ -3218,7 +3356,7 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
                 render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
                 if st.button("💾 Salvar Alterações", key=f"{prefixo}_ea_save_{ag['id']}_{ver}", type="primary", use_container_width=True):
                     hora_fmt = ea_hora.strftime("%H:%M")
-                    valido_h, msg_h = validar_horario_atendimento(ea_data, hora_fmt)
+                    valido_h, msg_h = validar_horario_atendimento(ea_data, hora_fmt, feriados=feriados_edit)
                     if not valido_h:
                         st.error(msg_h)
                     else:
@@ -3318,12 +3456,12 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
             todos_ags_cache = carregar_agendamentos(apenas_agendadas=False)
             st.caption(f"Agendamento atual: **{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}**")
             data_base_r = hoje_br() + timedelta(days=1) if parse_data(ag.get("data_agendamento")) <= hoje_br() else parse_data(ag.get("data_agendamento"))
-            data_padrao_reag = proximo_dia_util_atendimento(data_base_r)
+            data_padrao_reag = proximo_dia_util_atendimento(data_base_r, feriados=feriados_edit)
 
             rc1, rc2 = st.columns(2)
             with rc1:
                 nova_data_r = st.date_input("Nova Data", value=data_padrao_reag, format="DD/MM/YYYY", key=f"{prefixo}_reag_data_{ag['id']}_{ver}")
-            _, disp_reag = obter_horarios_status(todos_ags_cache, nova_data_r.isoformat(), ignorar_id=ag["id"])
+            _, disp_reag = obter_horarios_status(todos_ags_cache, nova_data_r.isoformat(), ignorar_id=ag["id"], feriados=feriados_edit)
             with rc2:
                 hora_r_sel = st.selectbox("Novo Horário Disponível", disp_reag + ["Outro horário..."], key=f"{prefixo}_reag_hsel_{ag['id']}_{ver}_{nova_data_r.isoformat()}")
 
@@ -3332,13 +3470,18 @@ def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empres
             else:
                 nova_hora_fmt = hora_r_sel
 
+            bloq_fer_r, fer_r = feriado_bloqueia_data(nova_data_r, feriados_edit)
             if nova_data_r.weekday() == 6:
                 st.error("⛔ Domingos bloqueados: escolha uma data de segunda a sábado.")
+            elif bloq_fer_r:
+                st.error(f"🚫 Feriado sem atendimento: {fer_r.get('descricao', 'Feriado')}. Libere este feriado na gaveta de Feriados se quiser atender nesta data.")
+            elif fer_r:
+                st.info(f"✅ Feriado com atendimento liberado: {fer_r.get('descricao', 'Feriado')}.")
 
             motivo_reag = st.text_area("Motivo do Reagendamento (Observação)", placeholder="Ex: Não deu tempo de chegar / Cliente pediu para remarcar / Imprevisto na rota", height=78, key=f"{prefixo}_reag_obs_{ag['id']}_{ver}")
 
             if st.button("🔄 Confirmar Reagendamento", key=f"{prefixo}_reag_btn_{ag['id']}_{ver}", type="primary", use_container_width=True):
-                valido_r, msg_r = validar_horario_atendimento(nova_data_r, nova_hora_fmt)
+                valido_r, msg_r = validar_horario_atendimento(nova_data_r, nova_hora_fmt, feriados=feriados_edit)
                 if not valido_r:
                     st.error(msg_r)
                 else:
@@ -3980,7 +4123,7 @@ def gerar_pdf_lote_cached(vistorias_json: str, titulo_periodo: str, empresa_filt
 def gerar_pdf_lote(vistorias: list, titulo_periodo: str, empresa_filtro: str = "Todas") -> bytes:
     return gerar_pdf_lote_cached(json.dumps(vistorias, sort_keys=True, default=str), titulo_periodo, empresa_filtro)
 
-
+# ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====
 # =========================================================
 # BOTÃO BOLINHA CLARO / ESCURO
 # =========================================================
@@ -4339,7 +4482,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             stats[chave]["eh_rast"] = True
         return stats[chave]
 
-    # Agendamentos a fazer (inclui Agendada e Pré-agendada)
     for ag in todos_agendamentos:
         if not agendamento_ativo(ag):
             continue
@@ -4366,7 +4508,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             tipo_lbl = "Rastreamento" if eh_rast else "Vistoria"
         st_e["tipos_pend"][tipo_lbl] = st_e["tipos_pend"].get(tipo_lbl, 0) + 1
 
-    # Concluídas no mês atual (inclui agendadas concluídas e OS avulsas)
     for v in vistorias_mes:
         emp_nome = (v.get("empresa_nome") or "Sem empresa").strip()
         eh_rast = not eh_servico_vistoria(v, mapa_empresas)
@@ -4527,14 +4668,843 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
 
 
 # =========================================================
-# CALENDÁRIO VISUAL MENSAL (COM SUPORTE A FILTRO POR EMPRESA)
+# GERENCIADOR DE FERIADOS E DIAS SEM ATENDIMENTO
 # =========================================================
-def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filtro_emp: dict = None):
+def render_gerenciador_feriados(feriados: list, contexto: str = "cal"):
+    """Gaveta na Agenda para liberar/fechar atendimento em feriados e cadastrar novas datas."""
+    hoje = hoje_br()
+    ver_f = st.session_state.form_fer_ver
+
+    feriados_ativos = [
+        f for f in feriados
+        if f.get("recorrente") or parse_data(f.get("data_especifica")) >= hoje
+    ]
+    qtd_fechados = sum(1 for f in feriados_ativos if not bool(f.get("trabalhar")))
+    qtd_abertos = sum(1 for f in feriados_ativos if bool(f.get("trabalhar")))
+
+    titulo_exp = f"🚫 Feriados e Folgas • {qtd_fechados} fechado(s) • {qtd_abertos} liberado(s)"
+
+    with st.expander(titulo_exp, expanded=False):
+        render_html('<span class="cv-fer-expander-marker marker-hidden"></span>')
+        st.caption(
+            "Os feriados ficam bloqueados por padrão no app e no site. "
+            "Ative **Trabalhar neste feriado** quando quiser liberar a data (o site passa a mostrar como feriado com atendimento)."
+        )
+
+        f_col1, f_col2 = st.columns([2.1, 1.4])
+        with f_col1:
+            termo_fer = st.text_input(
+                "Buscar feriado",
+                placeholder="🔍 Buscar feriado (ex: Natal, 01/01, Carnaval)...",
+                label_visibility="collapsed",
+                key=f"fer_busca_{contexto}",
+            ).strip()
+        with f_col2:
+            filtro_st_fer = st.selectbox(
+                "Filtro status feriado",
+                ["Todos", "Fechados", "Liberados"],
+                label_visibility="collapsed",
+                key=f"fer_status_flt_{contexto}",
+            )
+
+        ordenados = sorted(feriados_ativos, key=lambda x: proxima_ocorrencia_feriado(x, hoje))
+        filtrados = []
+        t_norm = normalizar_busca(termo_fer)
+        for fer in ordenados:
+            trab = bool(fer.get("trabalhar"))
+            if filtro_st_fer == "Fechados" and trab:
+                continue
+            if filtro_st_fer == "Liberados" and not trab:
+                continue
+            if fer.get("recorrente"):
+                dt_label = f"{int(fer.get('dia') or 1):02d}/{int(fer.get('mes') or 1):02d}"
+            else:
+                dt_label = fmt_data_br(fer.get("data_especifica"))
+            if t_norm:
+                base_f = normalizar_busca(f"{dt_label} {fer.get('descricao', '')}")
+                if not all(p in base_f for p in t_norm.split()):
+                    continue
+            filtrados.append((fer, dt_label))
+
+        if not filtrados:
+            st.info("Nenhum feriado encontrado com este filtro.")
+        else:
+            for fer, dt_label in filtrados:
+                trab = bool(fer.get("trabalhar"))
+                eh_rec = bool(fer.get("recorrente"))
+                marker_c = "cv-fer-card-open" if trab else "cv-fer-card-closed"
+                st_badge = (
+                    '<span class="cv-badge-green">✅ Feriado com Atendimento</span>'
+                    if trab
+                    else '<span class="cv-badge-red">🚫 Fechado (Feriado)</span>'
+                )
+                rec_badge = '<span class="cv-badge-purple">Todo ano</span>' if eh_rec else '<span class="cv-badge-amber">Data fixa</span>'
+
+                with st.container(border=True):
+                    render_html(
+                        f"""
+                        <span class="{marker_c} marker-hidden"></span>
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+                            <span style="font-weight:800;font-size:0.93rem;color:var(--text);">📅 {esc(dt_label)} — {esc(fer.get('descricao', ''))}</span>
+                            <div style="display:flex;gap:5px;flex-wrap:wrap;">{rec_badge}{st_badge}</div>
+                        </div>
+                        """
+                    )
+
+                    c_tog, c_del = st.columns([4.2, 0.8])
+                    with c_tog:
+                        render_html('<span class="cv-fer-ctrl-marker marker-hidden"></span>')
+                        novo_trab = st.toggle(
+                            "Trabalhar neste feriado",
+                            value=trab,
+                            key=f"fer_tog_{contexto}_{fer['id']}_{ver_f}",
+                        )
+                        if novo_trab != trab:
+                            try:
+                                supabase.table("vistorias_feriados").update({"trabalhar": novo_trab}).eq("id", fer["id"]).execute()
+                                limpar_cache_feriados()
+                                st.session_state.form_fer_ver += 1
+                                st.session_state.aviso_sucesso = (
+                                    f"Agenda liberada para {dt_label} ({fer.get('descricao', '')}) no app e no site!"
+                                    if novo_trab
+                                    else f"Feriado {dt_label} ({fer.get('descricao', '')}) fechado novamente no app e no site."
+                                )
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao atualizar feriado: {e}")
+                    with c_del:
+                        if st.button("🗑️", key=f"fer_del_{contexto}_{fer['id']}_{ver_f}", help="Remover feriado", use_container_width=True):
+                            try:
+                                supabase.table("vistorias_feriados").delete().eq("id", fer["id"]).execute()
+                                limpar_cache_feriados()
+                                st.session_state.form_fer_ver += 1
+                                st.session_state.aviso_sucesso = f"Feriado '{fer.get('descricao', '')}' removido."
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao remover feriado: {e}")
+
+        st.markdown("---")
+        st.markdown("**➕ Cadastrar Feriado, Ponto Facultativo ou Folga**")
+        nf_desc = st.text_input(
+            "Descrição do feriado / folga",
+            placeholder="Ex: Recesso de fim de ano, Feriado Municipal, Folga técnica",
+            key=f"nf_desc_{contexto}_{ver_f}",
+        )
+        nf_c1, nf_c2 = st.columns(2)
+        with nf_c1:
+            Cole esta **Parte 3** logo abaixo da linha `# ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====`:
+
+### App Streamlit (`app.py`) — Parte 3 de 4
+
+```python
+# =========================================================
+# BOTÃO BOLINHA CLARO / ESCURO
+# =========================================================
+def botao_alternar_tema(key_suffix: str = "topo"):
+    eh_escuro = st.session_state.tema == "escuro"
+    dica = "Modo Escuro (toque para mudar para Claro)" if eh_escuro else "Modo Claro (toque para mudar para Escuro)"
+    render_html('<span class="marker-theme-dot marker-hidden"></span>')
+    if st.button("\u00A0", key=f"toggle_tema_{key_suffix}", help=dica):
+        st.session_state.tema = "claro" if eh_escuro else "escuro"
+        st.rerun()
+
+
+# =========================================================
+# TELA 1: LOGIN
+# =========================================================
+def tela_login():
+    t1, t2 = st.columns([5, 0.7])
+    with t1:
+        render_html('<span class="cv-login-top-marker marker-hidden"></span>')
+    with t2:
+        botao_alternar_tema("login")
+
+    render_html(
+        """
+        <div class="login-box">
+            <div class="login-icon">🚗</div>
+            <h1 class="login-title">Controle de Vistorias</h1>
+            <div class="login-sub-title">Acesso / Login</div>
+            <div class="login-sub">Entre com as suas credenciais para continuar</div>
+        </div>
+        """
+    )
+
+    _, col_centro, _ = st.columns([0.08, 0.84, 0.08])
+    with col_centro:
+        if st.session_state.get("aviso_expirado"):
+            st.info("⏱️ Sua sessão expirou após 1 hora de inatividade. Entre novamente.")
+            st.session_state.aviso_expirado = False
+
+        with st.form("form_login"):
+            usuario = st.text_input("Usuário")
+            senha = st.text_input("Senha", type="password")
+            lembrar = st.checkbox("Manter conectado (1 hora de inatividade)", value=True)
+            if st.form_submit_button("Entrar →", type="primary", use_container_width=True):
+                if usuario.strip().lower() == LOGIN_USUARIO.lower() and senha.strip() == LOGIN_SENHA:
+                    st.session_state.autenticado = True
+                    st.session_state.manter_conectado = lembrar
+                    st.session_state.ultimo_acesso = int(time_mod.time())
+                    st.session_state.pagina = "Agenda"
+                    if lembrar:
+                        _definir_token_url(_criar_token_sessao())
+                    else:
+                        _limpar_token_url()
+                    st.rerun()
+                else:
+                    st.error("Usuário ou senha inválidos. Verifique e tente novamente.")
+
+        render_html("<p style='text-align:center;color:var(--muted);font-size:0.8rem;margin-top:16px;'>Vistorias Pro • AD Vistoria</p>")
+
+
+# =========================================================
+# TELA PERFIL
+# =========================================================
+def tela_perfil():
+    mostrar_aviso_pendente()
+    render_html('<div class="cv-day-summary-slim">👤 Meu Perfil & Ponto Base</div>')
+
+    perfil = carregar_perfil()
+    if perfil.get("_erro_tabela"):
+        st.warning("Tabela `vistorias_perfil` ainda não encontrada no Supabase.")
+        return
+
+    with st.form("form_perfil_usuario"):
+        st.markdown("**Dados do Vistoriador / Ponto de Partida**")
+        p_nome = st.text_input("Seu Nome", value=perfil.get("nome") or "")
+        p_tel = st.text_input("Seu Telefone / WhatsApp", value=perfil.get("telefone") or "")
+        p_base = st.text_input("Ponto Base (Rua, Bairro, Cidade - UF ou CEP)", value=perfil.get("ponto_base") or "")
+        if st.form_submit_button("💾 Salvar Perfil", type="primary", use_container_width=True):
+            payload = {
+                "nome": p_nome.strip(),
+                "telefone": p_tel.strip(),
+                "ponto_base": p_base.strip(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            try:
+                if perfil.get("id"):
+                    supabase.table("vistorias_perfil").update(payload).eq("id", perfil["id"]).execute()
+                else:
+                    supabase.table("vistorias_perfil").insert(payload).execute()
+                GEO_STORE["geo"].clear()
+                GEO_STORE["rota"].clear()
+                limpar_cache_perfil()
+                st.session_state.aviso_sucesso = "Perfil e Ponto Base salvos com sucesso!"
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao salvar perfil: {e}")
+
+    base_atual = (perfil.get("ponto_base") or "").strip()
+    if base_atual:
+        if geocodificar_endereco(base_atual):
+            render_html(
+                f"""
+                <div class="cv-card-green">
+                    <div class="cv-card-green-title">✅ Ponto Base localizado no mapa</div>
+                    <div class="cv-card-green-sub">
+                        📍 {esc(base_atual)}<br>
+                        As distâncias (km e tempo) usam este endereço como referência. Ao tocar em <strong>🗺️ Rota</strong>, o GPS usa sua localização atual.
+                    </div>
+                </div>
+                """
+            )
+        else:
+            st.warning("Não consegui localizar esse endereço exato no mapa. Tente colocar Rua, Bairro, Cidade - RN (ou o CEP).")
+    else:
+        st.info("Cadastre seu Ponto Base acima para ver a distância em km e minutos de cada atendimento.")
+
+    render_html('<div class="cv-card-sep"></div>')
+    if get_gcal_service():
+        render_html(
+            f"""
+            <div class="cv-card-green">
+                <div class="cv-card-green-title">📆 Google Agenda conectado</div>
+                <div class="cv-card-green-sub">
+                    Agenda sincronizada: <strong>{esc(get_gcal_calendar_id())}</strong><br>
+                    🔔 Alarmes automáticos no celular: <strong>12h, 2h e 30 min antes</strong>.<br>
+                    Horário técnico: Segunda a Sábado, blocos de 1h30 (07:00 às 17:30 • almoço 11:30 às 13:00).
+                </div>
+            </div>
+            """
+        )
+    else:
+        st.warning("Google Agenda ainda não conectado. Verifique `GOOGLE_CREDENTIALS_JSON` nos Secrets e as bibliotecas no `requirements.txt`.")
+
+
+# =========================================================
+# RADAR: PRÓXIMO ATENDIMENTO + PRÓXIMOS DIAS + RESUMO EMPRESAS
+# =========================================================
+def _formatar_contagem_regressiva(dt_ag: datetime, agora: datetime):
+    diff_min = int((dt_ag - agora).total_seconds() // 60)
+    hoje = agora.date()
+    amanha = hoje + timedelta(days=1)
+
+    if diff_min < -1:
+        atraso = abs(diff_min)
+        if atraso < 60:
+            return f"⚠️ Atrasado há {atraso} min", True
+        h, m = atraso // 60, atraso % 60
+        return (f"⚠️ Atrasado há {h}h{m:02d}" if m else f"⚠️ Atrasado há {h}h"), True
+
+    if diff_min <= 5:
+        return "🚨 Começa agora", False
+    if diff_min < 60:
+        return f"⏳ Em {diff_min} min", False
+    if dt_ag.date() == hoje:
+        h, m = diff_min // 60, diff_min % 60
+        return (f"⏳ Em {h}h{m:02d}" if m else f"⏳ Em {h}h"), False
+    if dt_ag.date() == amanha:
+        return f"📅 Amanhã • {dt_ag.strftime('%H:%M')}", False
+    return f"📅 {DIAS_SEMANA_CURTO[dt_ag.weekday()]} {dt_ag.strftime('%d/%m')} • {dt_ag.strftime('%H:%M')}", False
+
+
+def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas: dict, ponto_base: str):
+    agora = agora_br()
+    hoje_iso = agora.date().isoformat()
+    candidatos = [
+        ag for ag in todos_agendamentos
+        if agendamento_ativo(ag) and str(ag.get("data_agendamento", ""))[:10] >= hoje_iso
+    ]
+    if not candidatos:
+        return
+
+    candidatos.sort(key=lambda a: (str(a.get("data_agendamento", ""))[:10], normalizar_hora(a.get("hora_agendamento"))))
+    prox = candidatos[0]
+
+    dt_d = parse_data(prox.get("data_agendamento"))
+    dt_h = parse_hora(prox.get("hora_agendamento"))
+    dt_ag = datetime(dt_d.year, dt_d.month, dt_d.day, dt_h.hour, dt_h.minute, tzinfo=FUSO_BR)
+    texto_contagem, esta_atrasado = _formatar_contagem_regressiva(dt_ag, agora)
+
+    emp_nome = prox.get("empresa_nome", "")
+    emp_info = mapa_empresas.get(emp_nome, {})
+    cat_emp = emp_info.get("categoria_servico") or (
+        "Rastreamento" if "ad rastreamento" in emp_nome.lower() else "Vistoria"
+    )
+    eh_rastreamento = not eh_servico_vistoria(prox, mapa_empresas)
+    badge_cls = "cv-badge-red" if eh_rastreamento else "cv-badge-purple"
+    emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
+    pre_badge_html = '<span class="cv-badge-amber">⏳ Pré-agendado</span>' if prox.get("status") == "Pré-agendada" else ""
+
+    veic_txt = (prox.get("veiculo") or "").strip()
+    placa_txt = (prox.get("placa") or "").strip()
+    titulo_veic = f"{esc(veic_txt)} • {esc(placa_txt)}" if placa_txt else esc(veic_txt or "Veículo a confirmar")
+    serv_txt = (prox.get("tipo_servico") or "").strip()
+    cli_txt = (prox.get("cliente_nome") or "").strip()
+    end_txt = (prox.get("endereco") or "").strip()
+
+    dist_info = calcular_distancia_rota(ponto_base, end_txt) if (ponto_base and end_txt) else None
+    partes_sub = []
+    if serv_txt:
+        partes_sub.append(esc(serv_txt))
+    if cli_txt:
+        partes_sub.append(esc(cli_txt))
+    if end_txt:
+        tempo_str = f" (~{fmt_tempo(dist_info['minutos'])})" if dist_info else ""
+        partes_sub.append(f"📍 {esc(end_txt)}{tempo_str}")
+    linha_sub = " • ".join(partes_sub)
+
+    if prox.get("status") == "Pré-agendada":
+        msg_cam = mensagem_pre_agendamento_whatsapp(
+            cli_txt, veic_txt, placa_txt, prox.get("data_agendamento", ""), prox.get("hora_agendamento", ""), prox.get("observacao", "")
+        )
+        rotulo_wa_prox = "💬 Pedir Docs / Contrato"
+    else:
+        msg_cam = mensagem_a_caminho_whatsapp(cli_txt, cat_emp, serv_txt, veic_txt, placa_txt)
+        rotulo_wa_prox = "💬 A caminho"
+
+    wa_url = link_whatsapp_com_fallback(prox.get("cliente_whatsapp", ""), msg_cam)
+    maps_url = link_rota_maps(end_txt)
+    maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Abrir Rota</a>' if maps_url else ""
+
+    card_cls = "cv-next-card-late" if esta_atrasado else "cv-next-card"
+    kicker_txt = "🚨 ATENDIMENTO EM ATRASO" if esta_atrasado else "🔔 PRÓXIMO ATENDIMENTO"
+    pill_cls = "cv-badge-danger" if esta_atrasado else "cv-next-countdown"
+    title_cls = "cv-card-late-title" if esta_atrasado else "cv-card-title"
+    sub_cls = "cv-card-late-sub" if esta_atrasado else "cv-card-sub"
+    hora_label = normalizar_hora(prox.get("hora_agendamento"))
+
+    render_html(
+        f"""
+        <div class="{card_cls}">
+            <div class="cv-next-top">
+                <span class="cv-next-kicker">{kicker_txt}</span>
+                <span class="{pill_cls}">{esc(texto_contagem)}</span>
+            </div>
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+                <span style="font-size:1.08rem;font-weight:800;">{hora_label}</span>
+                {emp_badge_html}
+                {pre_badge_html}
+            </div>
+            <div class="{title_cls}">{titulo_veic}</div>
+            <div class="{sub_cls}">{linha_sub}</div>
+            <div class="cv-card-links-row">
+                <a class="wa-btn-wide" href="{wa_url}" target="_blank">{rotulo_wa_prox}</a>
+                {maps_html}
+            </div>
+        </div>
+        """
+    )
+
+
+def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
+    hoje = hoje_br()
+    amanha = hoje + timedelta(days=1)
+    hoje_iso = hoje.isoformat()
+
+    por_dia = {}
+    for ag in todos_agendamentos:
+        if not agendamento_ativo(ag):
+            continue
+        dt_iso = str(ag.get("data_agendamento", ""))[:10]
+        if dt_iso >= hoje_iso:
+            por_dia.setdefault(dt_iso, []).append(ag)
+
+    datas_ordenadas = sorted(por_dia.keys())[:6]
+
+    with st.container(border=True):
+        render_html(
+            """
+            <div class="cv-radar-head">
+                <span class="cv-radar-title">📋 Radar: Próximos Dias</span>
+                <span class="cv-radar-alarm-pill">🔔 Alarmes: 12h, 2h e 30m</span>
+            </div>
+            """
+        )
+        if not datas_ordenadas:
+            st.caption("Nenhum agendamento futuro registrado nos próximos dias.")
+            return
+
+        for idx_r, dt_iso in enumerate(datas_ordenadas):
+            dt_obj = parse_data(dt_iso)
+            lista = sorted(por_dia[dt_iso], key=lambda a: normalizar_hora(a.get("hora_agendamento")))
+
+            tem_vist = any(eh_servico_vistoria(a, mapa_empresas) for a in lista)
+            tem_rast = any(not eh_servico_vistoria(a, mapa_empresas) for a in lista)
+            dots_dia = (" 🟣" if tem_vist else "") + (" 🔴" if tem_rast else "")
+
+            if dt_obj == hoje:
+                nome_dia = f"Hoje ({DIAS_SEMANA_CURTO[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')})"
+            elif dt_obj == amanha:
+                nome_dia = f"Amanhã ({DIAS_SEMANA_CURTO[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')})"
+            else:
+                nome_dia = f"{DIAS_SEMANA_RADAR[dt_obj.weekday()]} ({dt_obj.strftime('%d/%m')})"
+
+            horarios_bolinhas = " • ".join(
+                f"{normalizar_hora(a.get('hora_agendamento'))} {'⏳' if a.get('status') == 'Pré-agendada' else ('🟣' if eh_servico_vistoria(a, mapa_empresas) else '🔴')}"
+                for a in lista
+            )
+            primeiro_h = normalizar_hora(lista[0].get("hora_agendamento"))[:2] + "h"
+            rotulo_btn = f"{len(lista)} hoje ›" if dt_obj == hoje else f"{len(lista)} • 1º às {primeiro_h} ›"
+
+            c_info, c_go = st.columns([3.2, 1.35])
+            with c_info:
+                render_html('<span class="cv-radar-row-marker marker-hidden"></span>')
+                render_html(
+                    f'<div class="cv-radar-day-title">{esc(nome_dia)}{dots_dia}</div>'
+                    f'<div class="cv-radar-times">{horarios_bolinhas}</div>'
+                )
+            with c_go:
+                if st.button(rotulo_btn, key=f"radar_ir_{dt_iso}", use_container_width=True):
+                    st.session_state.os_card_aberto_id = None
+                    st.session_state.ag_edit_aberto_id = None
+                    st.session_state.cal_filtro_emp = None
+                    st.session_state.cal_data_selecionada = dt_obj
+                    st.session_state.cal_mes = dt_obj.month
+                    st.session_state.cal_ano = dt_obj.year
+                    if dt_obj == hoje:
+                        st.session_state.agenda_filtro = "Hoje"
+                    elif dt_obj == amanha:
+                        st.session_state.agenda_filtro = "Amanhã"
+                    else:
+                        st.session_state.agenda_filtro = "Calendário"
+                    st.rerun()
+
+            if idx_r < len(datas_ordenadas) - 1:
+                render_html('<div class="cv-radar-divider"></div>')
+
+
+def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
+    """Gaveta retrátil na aba Agenda com botões clicáveis por empresa que filtram o Calendário."""
+    hoje = hoje_br()
+    inicio_sem = hoje - timedelta(days=hoje.weekday())
+    sab_sem = inicio_sem + timedelta(days=5)
+    fim_sem = inicio_sem + timedelta(days=6)
+    inicio_prox_sem = fim_sem + timedelta(days=1)
+    sab_prox_sem = inicio_prox_sem + timedelta(days=5)
+    fim_prox_sem = inicio_prox_sem + timedelta(days=6)
+
+    vistorias_mes = carregar_vistorias(hoje.year, hoje.month)
+    stats = {}
+
+    def _garantir_emp(nome_emp: str, eh_rast: bool):
+        chave = (nome_emp or "Sem empresa").strip() or "Sem empresa"
+        if chave not in stats:
+            stats[chave] = {
+                "esta_sem": 0,
+                "prox_sem": 0,
+                "concluidas": 0,
+                "datas_sem": [],
+                "datas_prox": [],
+                "datas_concl": [],
+                "tipos_pend": {},
+                "tipos_concl": {},
+                "eh_rast": eh_rast,
+            }
+        elif eh_rast:
+            stats[chave]["eh_rast"] = True
+        return stats[chave]
+
+    for ag in todos_agendamentos:
+        if not agendamento_ativo(ag):
+            continue
+        dt_iso = str(ag.get("data_agendamento", ""))[:10]
+        if not dt_iso:
+            continue
+        na_sem = inicio_sem.isoformat() <= dt_iso <= fim_sem.isoformat()
+        na_prox = inicio_prox_sem.isoformat() <= dt_iso <= fim_prox_sem.isoformat()
+        if not (na_sem or na_prox):
+            continue
+
+        emp_nome = (ag.get("empresa_nome") or "Sem empresa").strip()
+        eh_rast = not eh_servico_vistoria(ag, mapa_empresas)
+        st_e = _garantir_emp(emp_nome, eh_rast)
+        if na_sem:
+            st_e["esta_sem"] += 1
+            st_e["datas_sem"].append(dt_iso)
+        else:
+            st_e["prox_sem"] += 1
+            st_e["datas_prox"].append(dt_iso)
+
+        tipo_lbl = (ag.get("tipo_servico") or "").strip()
+        if not tipo_lbl:
+            tipo_lbl = "Rastreamento" if eh_rast else "Vistoria"
+        st_e["tipos_pend"][tipo_lbl] = st_e["tipos_pend"].get(tipo_lbl, 0) + 1
+
+    for v in vistorias_mes:
+        emp_nome = (v.get("empresa_nome") or "Sem empresa").strip()
+        eh_rast = not eh_servico_vistoria(v, mapa_empresas)
+        st_e = _garantir_emp(emp_nome, eh_rast)
+        st_e["concluidas"] += 1
+        dt_v = str(v.get("data_vistoria", ""))[:10]
+        if dt_v:
+            st_e["datas_concl"].append(dt_v)
+        tipo_raw = str(v.get("tipo_vistoria") or "").split("(")[0].strip()
+        tipo_lbl = tipo_raw or ("Rastreamento" if eh_rast else "Vistoria")
+        st_e["tipos_concl"][tipo_lbl] = st_e["tipos_concl"].get(tipo_lbl, 0) + 1
+
+    total_a_fazer = sum(d["esta_sem"] + d["prox_sem"] for d in stats.values())
+    total_concl = sum(d["concluidas"] for d in stats.values())
+    total_geral = total_a_fazer + total_concl
+
+    titulo_gaveta = f"📊 Resumo por Empresa • {total_a_fazer} a fazer • {total_concl} concluída(s)"
+
+    with st.expander(titulo_gaveta, expanded=False):
+        render_html('<span class="cv-emp-summary-marker marker-hidden"></span>')
+        st.caption(
+            f"Toque nos bloquinhos abaixo para abrir o Calendário filtrado — "
+            f"Esta semana ({inicio_sem.strftime('%d/%m')} a {sab_sem.strftime('%d/%m')}), "
+            f"próxima ({inicio_prox_sem.strftime('%d/%m')} a {sab_prox_sem.strftime('%d/%m')}) "
+            f"e concluídas de {MESES_PT[hoje.month]}."
+        )
+
+        if not stats:
+            st.info("Nenhum atendimento agendado nestas duas semanas ou concluído neste mês.")
+            return
+
+        render_html(
+            f"""
+            <div class="cv-emp-summary-pills">
+                <span class="cv-emp-pill-todo">A fazer: {total_a_fazer}</span>
+                <span class="cv-emp-pill-done">Concluídas: {total_concl}</span>
+                <span class="cv-emp-pill-total">Total: {total_geral}</span>
+            </div>
+            """
+        )
+
+        empresas_ord = sorted(
+            stats.items(),
+            key=lambda kv: (-(kv[1]["esta_sem"] + kv[1]["prox_sem"]), -(kv[1]["esta_sem"] + kv[1]["prox_sem"] + kv[1]["concluidas"]), kv[0].lower()),
+        )
+
+        def _abrir_cal_filtrado(emp_alvo: str, tipo_f: str, ini_d: date, fim_d: date, rotulo_f: str, datas_lista: list, eh_rast_f: bool):
+            alvo_dt = parse_data(min(datas_lista)) if datas_lista else ini_d
+            st.session_state.os_card_aberto_id = None
+            st.session_state.ag_edit_aberto_id = None
+            st.session_state.os_concl_aberto_id = None
+            st.session_state.agenda_filtro = "Calendário"
+            st.session_state.cal_mes = alvo_dt.month
+            st.session_state.cal_ano = alvo_dt.year
+            st.session_state.cal_data_selecionada = alvo_dt
+            st.session_state.cal_filtro_emp = {
+                "empresa": emp_alvo,
+                "tipo": tipo_f,
+                "inicio": ini_d.isoformat(),
+                "fim": fim_d.isoformat(),
+                "ano": hoje.year,
+                "mes": hoje.month,
+                "rotulo": rotulo_f,
+                "eh_rast": eh_rast_f,
+                "dia_foco": None,
+            }
+            st.rerun()
+
+        for idx_emp, (emp_nome, d) in enumerate(empresas_ord):
+            total_emp = d["esta_sem"] + d["prox_sem"] + d["concluidas"]
+            badge_cls = "cv-badge-red" if d["eh_rast"] else "cv-badge-purple"
+            marker_card = "cv-emp-card-red" if d["eh_rast"] else "cv-emp-card-purple"
+            emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
+
+            if d["tipos_pend"]:
+                partes_tipos = [
+                    f"<strong>{qtd}</strong> {esc(nome_t)}"
+                    for nome_t, qtd in sorted(d["tipos_pend"].items(), key=lambda x: (-x[1], x[0]))
+                ]
+                linha_tipos = " • ".join(partes_tipos)
+            elif d["tipos_concl"]:
+                partes_tipos = [
+                    f"<strong>{qtd}</strong> {esc(nome_t)}"
+                    for nome_t, qtd in sorted(d["tipos_concl"].items(), key=lambda x: (-x[1], x[0]))
+                ]
+                linha_tipos = "Concluídas no mês: " + " • ".join(partes_tipos)
+            else:
+                linha_tipos = "Sem atendimentos no período"
+
+            with st.container(border=True):
+                render_html(
+                    f"""
+                    <span class="{marker_card} marker-hidden"></span>
+                    <div class="cv-emp-mini-head">
+                        <div>{emp_badge_html}</div>
+                        <span class="cv-emp-mini-total">Total: {total_emp}</span>
+                    </div>
+                    <div class="cv-emp-mini-types">{linha_tipos}</div>
+                    """
+                )
+
+                b_sem, b_prox, b_conc = st.columns(3)
+                with b_sem:
+                    render_html('<span class="cv-emp-stat-row-marker marker-hidden"></span>')
+                    if st.button(
+                        f"📅 Esta semana\n{d['esta_sem']}",
+                        key=f"emp_stat_sem_{idx_emp}",
+                        disabled=(d["esta_sem"] == 0),
+                        help=f"Ver dias de {emp_nome} nesta semana no Calendário",
+                        use_container_width=True,
+                    ):
+                        _abrir_cal_filtrado(
+                            emp_nome,
+                            "esta_semana",
+                            inicio_sem,
+                            fim_sem,
+                            f"Esta semana ({inicio_sem.strftime('%d/%m')} a {sab_sem.strftime('%d/%m')})",
+                            d["datas_sem"],
+                            d["eh_rast"],
+                        )
+                with b_prox:
+                    if st.button(
+                        f"📆 Próxima sem.\n{d['prox_sem']}",
+                        key=f"emp_stat_prox_{idx_emp}",
+                        disabled=(d["prox_sem"] == 0),
+                        help=f"Ver dias de {emp_nome} na próxima semana no Calendário",
+                        use_container_width=True,
+                    ):
+                        _abrir_cal_filtrado(
+                            emp_nome,
+                            "prox_semana",
+                            inicio_prox_sem,
+                            fim_prox_sem,
+                            f"Próxima semana ({inicio_prox_sem.strftime('%d/%m')} a {sab_prox_sem.strftime('%d/%m')})",
+                            d["datas_prox"],
+                            d["eh_rast"],
+                        )
+                with b_conc:
+                    if st.button(
+                        f"✅ Concluídas\n{d['concluidas']}",
+                        key=f"emp_stat_conc_{idx_emp}",
+                        disabled=(d["concluidas"] == 0),
+                        help=f"Ver serviços concluídos de {emp_nome} em {MESES_PT[hoje.month]}",
+                        use_container_width=True,
+                    ):
+                        ini_mes = date(hoje.year, hoje.month, 1)
+                        ultimo_dia = calendar.monthrange(hoje.year, hoje.month)[1]
+                        fim_mes = date(hoje.year, hoje.month, ultimo_dia)
+                        _abrir_cal_filtrado(
+                            emp_nome,
+                            "concluidas",
+                            ini_mes,
+                            fim_mes,
+                            f"Concluídas em {MESES_PT[hoje.month]}/{hoje.year}",
+                            d["datas_concl"],
+                            d["eh_rast"],
+                        )
+
+
+# =========================================================
+# GERENCIADOR DE FERIADOS E DIAS SEM ATENDIMENTO
+# =========================================================
+def render_gerenciador_feriados(feriados: list, contexto: str = "cal"):
+    """Gaveta na Agenda para liberar/fechar atendimento em feriados e cadastrar novas datas."""
+    hoje = hoje_br()
+    ver_f = st.session_state.form_fer_ver
+
+    feriados_ativos = [
+        f for f in feriados
+        if f.get("recorrente") or parse_data(f.get("data_especifica")) >= hoje
+    ]
+    qtd_fechados = sum(1 for f in feriados_ativos if not bool(f.get("trabalhar")))
+    qtd_abertos = sum(1 for f in feriados_ativos if bool(f.get("trabalhar")))
+
+    titulo_exp = f"🚫 Feriados e Folgas • {qtd_fechados} fechado(s) • {qtd_abertos} liberado(s)"
+
+    with st.expander(titulo_exp, expanded=False):
+        render_html('<span class="cv-fer-expander-marker marker-hidden"></span>')
+        st.caption(
+            "Os feriados ficam bloqueados por padrão no app e no site. "
+            "Ative **Trabalhar neste feriado** quando quiser liberar a data (o site passa a mostrar como feriado com atendimento)."
+        )
+
+        f_col1, f_col2 = st.columns([2.1, 1.4])
+        with f_col1:
+            termo_fer = st.text_input(
+                "Buscar feriado",
+                placeholder="🔍 Buscar feriado (ex: Natal, 01/01, Carnaval)...",
+                label_visibility="collapsed",
+                key=f"fer_busca_{contexto}",
+            ).strip()
+        with f_col2:
+            filtro_st_fer = st.selectbox(
+                "Filtro status feriado",
+                ["Todos", "Fechados", "Liberados"],
+                label_visibility="collapsed",
+                key=f"fer_status_flt_{contexto}",
+            )
+
+        ordenados = sorted(feriados_ativos, key=lambda x: proxima_ocorrencia_feriado(x, hoje))
+        filtrados = []
+        t_norm = normalizar_busca(termo_fer)
+        for fer in ordenados:
+            trab = bool(fer.get("trabalhar"))
+            if filtro_st_fer == "Fechados" and trab:
+                continue
+            if filtro_st_fer == "Liberados" and not trab:
+                continue
+            if fer.get("recorrente"):
+                dt_label = f"{int(fer.get('dia') or 1):02d}/{int(fer.get('mes') or 1):02d}"
+            else:
+                dt_label = fmt_data_br(fer.get("data_especifica"))
+            if t_norm:
+                base_f = normalizar_busca(f"{dt_label} {fer.get('descricao', '')}")
+                if not all(p in base_f for p in t_norm.split()):
+                    continue
+            filtrados.append((fer, dt_label))
+
+        if not filtrados:
+            st.info("Nenhum feriado encontrado com este filtro.")
+        else:
+            for fer, dt_label in filtrados:
+                trab = bool(fer.get("trabalhar"))
+                eh_rec = bool(fer.get("recorrente"))
+                marker_c = "cv-fer-card-open" if trab else "cv-fer-card-closed"
+                st_badge = (
+                    '<span class="cv-badge-green">✅ Feriado com Atendimento</span>'
+                    if trab
+                    else '<span class="cv-badge-red">🚫 Fechado (Feriado)</span>'
+                )
+                rec_badge = '<span class="cv-badge-purple">Todo ano</span>' if eh_rec else '<span class="cv-badge-amber">Data fixa</span>'
+
+                with st.container(border=True):
+                    render_html(
+                        f"""
+                        <span class="{marker_c} marker-hidden"></span>
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+                            <span style="font-weight:800;font-size:0.93rem;color:var(--text);">📅 {esc(dt_label)} — {esc(fer.get('descricao', ''))}</span>
+                            <div style="display:flex;gap:5px;flex-wrap:wrap;">{rec_badge}{st_badge}</div>
+                        </div>
+                        """
+                    )
+
+                    c_tog, c_del = st.columns([4.2, 0.8])
+                    with c_tog:
+                        render_html('<span class="cv-fer-ctrl-marker marker-hidden"></span>')
+                        novo_trab = st.toggle(
+                            "Trabalhar neste feriado",
+                            value=trab,
+                            key=f"fer_tog_{contexto}_{fer['id']}_{ver_f}",
+                        )
+                        if novo_trab != trab:
+                            try:
+                                supabase.table("vistorias_feriados").update({"trabalhar": novo_trab}).eq("id", fer["id"]).execute()
+                                limpar_cache_feriados()
+                                st.session_state.form_fer_ver += 1
+                                st.session_state.aviso_sucesso = (
+                                    f"Agenda liberada para {dt_label} ({fer.get('descricao', '')}) no app e no site!"
+                                    if novo_trab
+                                    else f"Feriado {dt_label} ({fer.get('descricao', '')}) fechado novamente no app e no site."
+                                )
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao atualizar feriado: {e}")
+                    with c_del:
+                        if st.button("🗑️", key=f"fer_del_{contexto}_{fer['id']}_{ver_f}", help="Remover feriado", use_container_width=True):
+                            try:
+                                supabase.table("vistorias_feriados").delete().eq("id", fer["id"]).execute()
+                                limpar_cache_feriados()
+                                st.session_state.form_fer_ver += 1
+                                st.session_state.aviso_sucesso = f"Feriado '{fer.get('descricao', '')}' removido."
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao remover feriado: {e}")
+
+        st.markdown("---")
+        st.markdown("**➕ Cadastrar Feriado, Ponto Facultativo ou Folga**")
+        nf_desc = st.text_input(
+            "Descrição do feriado / folga",
+            placeholder="Ex: Recesso de fim de ano, Feriado Municipal, Folga técnica",
+            key=f"nf_desc_{contexto}_{ver_f}",
+        )
+        nf_c1, nf_c2 = st.columns(2)
+        with nf_c1:
+            nf_data = st.date_input("Data", value=hoje, format="DD/MM/YYYY", key=f"nf_data_{contexto}_{ver_f}")
+        with nf_c2:
+            nf_rec = st.checkbox("Repetir todo ano nesta data", value=False, key=f"nf_rec_{contexto}_{ver_f}")
+            nf_trab = st.checkbox("Liberar atendimento (trabalhar)", value=False, key=f"nf_trab_{contexto}_{ver_f}")
+
+        if st.button("➕ Salvar Feriado / Folga", key=f"nf_btn_{contexto}_{ver_f}", type="primary", use_container_width=True):
+            if not nf_desc.strip():
+                st.warning("Informe a descrição do feriado ou folga.")
+            else:
+                payload_f = {
+                    "descricao": nf_desc.strip(),
+                    "recorrente": bool(nf_rec),
+                    "dia": nf_data.day if nf_rec else None,
+                    "mes": nf_data.month if nf_rec else None,
+                    "data_especifica": None if nf_rec else nf_data.isoformat(),
+                    "trabalhar": bool(nf_trab),
+                }
+                try:
+                    supabase.table("vistorias_feriados").insert(payload_f).execute()
+                    limpar_cache_feriados()
+                    st.session_state.form_fer_ver += 1
+                    st.session_state.aviso_sucesso = f"Data '{nf_desc.strip()}' cadastrada com sucesso!"
+                    st.rerun()
+                except Exception as e:
+                    if "duplicate" in str(e).lower() or "unique" in str(e).lower():
+                        st.warning("Já existe um feriado cadastrado para esta mesma data. Use a lista acima para liberar ou editar.")
+                    else:
+                        st.error(f"Erro ao cadastrar feriado: {e}")
+
+
+# =========================================================
+# CALENDÁRIO VISUAL MENSAL (COM FERIADOS E FILTRO EMPRESA)
+# =========================================================
+def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filtro_emp: dict = None, feriados: list = None):
     hoje = hoje_br()
     cal_ano = st.session_state.cal_ano
     cal_mes = st.session_state.cal_mes
     data_sel = st.session_state.cal_data_selecionada or hoje
     prefixo_mes = f"{cal_ano:04d}-{cal_mes:02d}-"
+    lista_fer = feriados if feriados is not None else carregar_feriados()
 
     datas_filtradas = set()
     mapa_dias = {}
@@ -4581,7 +5551,6 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                         info_d["rast"] = True
                     info_d["qtd"] += 1
 
-        # Faixa de filtro ativo no topo do calendário
         cf1, cf2 = st.columns([3.4, 1.1])
         with cf1:
             render_html('<span class="cv-cal-filter-row-marker marker-hidden"></span>')
@@ -4630,7 +5599,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                     st.session_state.cal_mes += 1
                 st.rerun()
 
-        render_html('<div class="cv-cal-legend"><span>🟣 Vistoria</span><span>🔴 Rastreamento</span></div>')
+        render_html('<div class="cv-cal-legend"><span>🟣 Vistoria</span><span>🔴 Rastreamento</span><span>🚫 Feriado</span><span>🟢 Feriado (Atend.)</span></div>')
 
         cols_wk = st.columns(7)
         for idx_wk, (col_w, nome_wk) in enumerate(zip(cols_wk, DIAS_SEMANA_CURTO)):
@@ -4654,7 +5623,15 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                         eh_domingo = idx_col == 6
                         eh_hoje = dt_dia == hoje
                         info_d = mapa_dias.get(dt_iso, {"vist": False, "rast": False, "qtd": 0})
+                        fer_dia = obter_feriado_data(dt_dia, lista_fer)
+                        fer_fechado = bool(fer_dia and not fer_dia.get("trabalhar"))
+                        fer_aberto = bool(fer_dia and fer_dia.get("trabalhar"))
+
                         dots = ("🟣" if info_d["vist"] else "") + ("🔴" if info_d["rast"] else "")
+                        if fer_fechado:
+                            dots = f"🚫{dots}" if dots else "🚫"
+                        elif fer_aberto and not dots:
+                            dots = "🟢"
                         if not dots:
                             dots = "\u00A0"
                         rotulo_dia = f"{dia_num}\n{dots}"
@@ -4670,14 +5647,25 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                         else:
                             eh_selecionado = dt_dia == data_sel
                             btn_tipo = "primary" if eh_selecionado else "secondary"
-                            if eh_hoje and not eh_selecionado and not eh_domingo:
-                                render_html('<span class="marker-cal-today marker-hidden"></span>')
+                            if not eh_selecionado and not eh_domingo:
+                                if fer_fechado:
+                                    render_html('<span class="marker-cal-holiday marker-hidden"></span>')
+                                elif fer_aberto:
+                                    render_html('<span class="marker-cal-holiday-open marker-hidden"></span>')
+                                elif eh_hoje:
+                                    render_html('<span class="marker-cal-today marker-hidden"></span>')
 
-                        dica_dia = (
-                            "Domingo (sem expediente)"
-                            if eh_domingo
-                            else (f"{info_d['qtd']} atendimento(s) em {dt_dia.strftime('%d/%m')}" if info_d["qtd"] else f"Dia livre ({dt_dia.strftime('%d/%m')})")
-                        )
+                        if eh_domingo:
+                            dica_dia = "Domingo (sem expediente)"
+                        elif fer_fechado:
+                            dica_dia = f"Feriado (Sem atendimento): {fer_dia.get('descricao', '')}"
+                        elif fer_aberto:
+                            dica_dia = f"Feriado com atendimento liberado: {fer_dia.get('descricao', '')}"
+                        elif info_d["qtd"]:
+                            dica_dia = f"{info_d['qtd']} atendimento(s) em {dt_dia.strftime('%d/%m')}"
+                        else:
+                            dica_dia = f"Dia livre ({dt_dia.strftime('%d/%m')})"
+
                         if st.button(
                             rotulo_dia,
                             key=f"cal_d_{cal_ano}_{cal_mes}_{idx_sem}_{dia_num}",
@@ -4700,7 +5688,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
 
 
 # =========================================================
-# TELA 2: AGENDA (RADAR + RESUMO EMPRESAS + CALENDÁRIO)
+# TELA 2: AGENDA (RADAR + RESUMO EMPRESAS + FERIADOS + CALENDÁRIO)
 # =========================================================
 def tela_agenda():
     mostrar_aviso_pendente()
@@ -4712,8 +5700,8 @@ def tela_agenda():
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
+    feriados = carregar_feriados()
 
-    # Sincronização automática silenciosa a cada 5 minutos
     if get_gcal_service() and (time_mod.time() - st.session_state.gcal_ultima_sync > 300):
         sincronizar_google_agenda(mapa_empresas=mapa_empresas)
         st.session_state.gcal_ultima_sync = time_mod.time()
@@ -4768,11 +5756,11 @@ def tela_agenda():
 
     if st.session_state.mostrar_novo_ag:
         if st.session_state.agenda_filtro == "Amanhã":
-            data_default_novo = proximo_dia_util_atendimento(amanha)
+            data_default_novo = proximo_dia_util_atendimento(amanha, feriados=feriados)
         elif st.session_state.agenda_filtro == "Calendário":
-            data_default_novo = proximo_dia_util_atendimento(st.session_state.cal_data_selecionada or hoje)
+            data_default_novo = proximo_dia_util_atendimento(st.session_state.cal_data_selecionada or hoje, feriados=feriados)
         else:
-            data_default_novo = proximo_dia_util_atendimento(hoje)
+            data_default_novo = proximo_dia_util_atendimento(hoje, feriados=feriados)
 
         with st.container(border=True):
             st.markdown("**📅 Novo Agendamento (Seg a Sáb • 07:00 às 17:30 • blocos de 1h30)**")
@@ -4807,7 +5795,7 @@ def tela_agenda():
             d1, d2 = st.columns(2)
             with d1:
                 data_ag = st.date_input("Data", value=data_default_novo, format="DD/MM/YYYY", key=f"ag_data_{ver}")
-            ocupados_data, disponiveis_data = obter_horarios_status(todos_agendamentos, data_ag.isoformat())
+            ocupados_data, disponiveis_data = obter_horarios_status(todos_agendamentos, data_ag.isoformat(), feriados=feriados)
             with d2:
                 hora_sel_op = st.selectbox("Horário Disponível", disponiveis_data + ["Outro horário..."], key=f"ag_hora_sel_{ver}_{data_ag.isoformat()}")
 
@@ -4816,12 +5804,18 @@ def tela_agenda():
             else:
                 hora_escolhida_fmt = hora_sel_op
 
+            bloq_fer_n, fer_n = feriado_bloqueia_data(data_ag, feriados)
             if data_ag.weekday() == 6:
                 st.error("⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30 (último início às 16:00).")
-            elif disponiveis_data:
-                st.caption(f"🟢 {len(disponiveis_data)} horário(s) livre(s) em {data_ag.strftime('%d/%m/%Y')}: {', '.join(disponiveis_data)}")
+            elif bloq_fer_n:
+                st.error(f"🚫 Feriado sem atendimento: {fer_n.get('descricao', 'Feriado')}. Ative 'Trabalhar neste feriado' na gaveta de Feriados se quiser abrir esta data.")
             else:
-                st.warning(f"Todos os horários padrão (07:00 às 16:00) estão preenchidos em {data_ag.strftime('%d/%m/%Y')}.")
+                if fer_n:
+                    st.info(f"✅ Feriado com atendimento liberado: {fer_n.get('descricao', 'Feriado')}.")
+                if disponiveis_data:
+                    st.caption(f"🟢 {len(disponiveis_data)} horário(s) livre(s) em {data_ag.strftime('%d/%m/%Y')}: {', '.join(disponiveis_data)}")
+                else:
+                    st.warning(f"Todos os horários padrão (07:00 às 16:00) estão preenchidos em {data_ag.strftime('%d/%m/%Y')}.")
 
             if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
                 st.error(f"⛔ O horário **{hora_escolhida_fmt}** em **{data_ag.strftime('%d/%m/%Y')}** conflita com um atendimento já marcado (janela de 1h30)!")
@@ -4830,7 +5824,7 @@ def tela_agenda():
                 if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
                     st.warning("Preencha Empresa, Cliente, Veículo e Placa.")
                 else:
-                    valido_h, msg_h = validar_horario_atendimento(data_ag, hora_escolhida_fmt)
+                    valido_h, msg_h = validar_horario_atendimento(data_ag, hora_escolhida_fmt, feriados=feriados)
                     if not valido_h:
                         st.error(msg_h)
                     else:
@@ -4892,7 +5886,8 @@ def tela_agenda():
 
     if st.session_state.agenda_filtro == "Calendário":
         filtro_emp = st.session_state.get("cal_filtro_emp")
-        render_calendario_mensal(todos_agendamentos, mapa_empresas, filtro_emp=filtro_emp)
+        render_calendario_mensal(todos_agendamentos, mapa_empresas, filtro_emp=filtro_emp, feriados=feriados)
+        render_gerenciador_feriados(feriados, contexto="cal")
 
         if filtro_emp:
             f_emp = filtro_emp["empresa"]
@@ -4961,6 +5956,7 @@ def tela_agenda():
         render_destaque_proximo_atendimento(todos_agendamentos, mapa_empresas, ponto_base)
         render_radar_proximos_dias(todos_agendamentos, mapa_empresas)
         render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
+        render_gerenciador_feriados(feriados, contexto="hoje")
         data_ref = hoje
     else:
         data_ref = amanha
@@ -4975,14 +5971,57 @@ def tela_agenda():
     pendentes_com_dist = [(ag, d) for ag, d in todos_com_dist if agendamento_ativo(ag)]
     id_mais_proximo = pendentes_com_dist[0][0]["id"] if pendentes_com_dist else None
     dist_mais_proximo = pendentes_com_dist[0][1] if pendentes_com_dist else None
-    horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos, data_ref.isoformat())
+    horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos, data_ref.isoformat(), feriados=feriados)
+    fer_ref = obter_feriado_data(data_ref, feriados)
+    fer_ref_fechado = bool(fer_ref and not fer_ref.get("trabalhar"))
 
     render_html(
         f'<div class="cv-day-summary-slim">📅 {DIAS_SEMANA_COMPLETO[data_ref.weekday()]}, {data_ref.strftime("%d/%m")} • '
         f'{len(ags_do_dia)} agendado(s) • {len(horarios_disponiveis)} livre(s)</div>'
     )
 
-    if data_ref.weekday() != 6 and horarios_disponiveis:
+    # Banner de controle rápido quando a data selecionada é feriado
+    if fer_ref:
+        if fer_ref_fechado:
+            render_html(
+                f"""
+                <div class="cv-card-late">
+                    <div class="cv-card-late-title">🚫 Feriado — Sem atendimento</div>
+                    <div class="cv-card-late-sub">{esc(fer_ref.get('descricao', 'Feriado'))} • Bloqueado no app e no site.</div>
+                </div>
+                """
+            )
+            render_html('<span class="marker-green marker-hidden"></span>')
+            if st.button("✅ Liberar atendimento neste feriado", key=f"btn_lib_fer_{data_ref.isoformat()}_{fer_ref['id']}", use_container_width=True):
+                try:
+                    supabase.table("vistorias_feriados").update({"trabalhar": True}).eq("id", fer_ref["id"]).execute()
+                    limpar_cache_feriados()
+                    st.session_state.form_fer_ver += 1
+                    st.session_state.aviso_sucesso = f"Atendimento liberado em {data_ref.strftime('%d/%m/%Y')} ({fer_ref.get('descricao', '')}) no app e no site!"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao liberar feriado: {e}")
+        else:
+            render_html(
+                f"""
+                <div class="cv-card-green">
+                    <div class="cv-card-green-title">✅ Feriado com Atendimento Liberado</div>
+                    <div class="cv-card-green-sub">{esc(fer_ref.get('descricao', 'Feriado'))} • Horários abertos no app e no site.</div>
+                </div>
+                """
+            )
+            render_html('<span class="marker-drawer marker-hidden"></span>')
+            if st.button("🚫 Fechar este feriado (sem atendimento)", key=f"btn_fechar_fer_{data_ref.isoformat()}_{fer_ref['id']}", use_container_width=True):
+                try:
+                    supabase.table("vistorias_feriados").update({"trabalhar": False}).eq("id", fer_ref["id"]).execute()
+                    limpar_cache_feriados()
+                    st.session_state.form_fer_ver += 1
+                    st.session_state.aviso_sucesso = f"Feriado {data_ref.strftime('%d/%m/%Y')} fechado novamente no app e no site."
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao fechar feriado: {e}")
+
+    if data_ref.weekday() != 6 and (not fer_ref_fechado) and horarios_disponiveis:
         pills_livres = "".join(f'<span class="cv-slot-pill-free">{h}</span>' for h in horarios_disponiveis)
         render_html(f'<div class="cv-slots-bar">{pills_livres}</div>')
 
@@ -5022,6 +6061,8 @@ def tela_agenda():
     if not ags_do_dia:
         if data_ref.weekday() == 6:
             st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 17:30).")
+        elif fer_ref_fechado:
+            st.info("Dia bloqueado como feriado. Toque no botão verde acima se desejar liberar o atendimento nesta data.")
         else:
             st.info("Nenhum agendamento para este dia — todos os horários (07:00, 08:30, 10:00, 13:00, 14:30 e 16:00) estão livres.")
     else:
@@ -5037,7 +6078,7 @@ def tela_agenda():
                 mostrar_data=False,
             )
 
-
+# ===== FIM DA PARTE 3 — COLE A PARTE 4 LOGO ABAIXO =====
 # =========================================================
 # TELA 3: OS (BUSCA INTELIGENTE + LOGOS + OFERTA RASTREADOR)
 # =========================================================
