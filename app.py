@@ -63,7 +63,7 @@ LOGIN_USUARIO = "AD Vistoria"
 LOGIN_SENHA = "55496449100084"
 SESSAO_TIMEOUT_SEGUNDOS = 3600  # 1 hora de inatividade
 
-CATEGORIAS_EMPRESA = ["Vistoria", "Rastreamento"]
+CATEGORIAS_EMPRESA = ["Vistoria", "Rastreamento", "Ambos"]
 TIPOS_VISTORIA_OPCOES = ["Cautelar", "Sinistro", "Seguro", "Outra"]
 TIPOS_RASTREAMENTO_OPCOES = ["Instalação", "Manutenção", "Retirada"]
 VALORES_PADRAO_RASTREAMENTO = {
@@ -1996,7 +1996,6 @@ def hora_para_minutos(hora_str: str) -> int:
 
 
 def horarios_colidem(hora_a: str, hora_b: str, duracao_min: int = DURACAO_ATENDIMENTO_MIN) -> bool:
-    """Verifica sobreposição de janelas de atendimento (padrão: 90 minutos)."""
     ini_a = hora_para_minutos(hora_a)
     ini_b = hora_para_minutos(hora_b)
     return ini_a < (ini_b + duracao_min) and ini_b < (ini_a + duracao_min)
@@ -2007,7 +2006,9 @@ def agendamento_ativo(ag: dict) -> bool:
 
 
 def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> float:
-    """Retorna o valor padrão editável: R$ 50/30/30 para Rastreamento ou valor padrão da empresa de Vistoria."""
+    """Retorna 0,00 se a empresa for sem controle financeiro; R$ 50/30/30 para Rastreamento; ou valor padrão de Vistoria."""
+    if (emp_obj or {}).get("sem_financeiro"):
+        return 0.0
     emp_nome = str((emp_obj or {}).get("nome") or "").lower()
     if categoria_emp == "Rastreamento" or "ad rastreamento" in emp_nome or tipo_serv in VALORES_PADRAO_RASTREAMENTO:
         for k, v in VALORES_PADRAO_RASTREAMENTO.items():
@@ -2112,6 +2113,8 @@ def agendamento_esta_atrasado(ag: dict) -> bool:
 
 
 def opcoes_por_categoria(categoria: str) -> list:
+    if categoria == "Ambos":
+        return TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES
     return TIPOS_RASTREAMENTO_OPCOES if categoria == "Rastreamento" else TIPOS_VISTORIA_OPCOES
 
 
@@ -3059,7 +3062,6 @@ def buscar_sugestoes_endereco(texto_end: str, cep_str: str = "", ponto_base: str
     if len(consulta) < 3:
         return [], False
 
-    # Se houver chave do Google Maps configurada nos Secrets, tenta primeiro
     google_res = _buscar_google_places_se_configurado(consulta)
     if google_res:
         return google_res, False
@@ -3314,13 +3316,11 @@ def render_campo_endereco_com_busca(
         render_html('<span class="cv-addr-row-marker marker-hidden"></span>')
         endereco_val = st.text_input(
             rotulo,
-            placeholder="Rua, nº, bairro, cidade",
             key=addr_key,
         )
     with c_cep:
         st.text_input(
             "CEP",
-            placeholder="59000-000",
             key=cep_key,
         )
     with c_lupa:
@@ -3847,7 +3847,7 @@ def modal_novo_agendamento(
         emp_obj = {}
         cat_emp, opcoes_serv = "Vistoria", TIPOS_VISTORIA_OPCOES
 
-    rotulo_serv = "Tipo de Serviço" if cat_emp == "Rastreamento" else "Tipo de Vistoria"
+    rotulo_serv = "Tipo de Serviço" if cat_emp in ("Rastreamento", "Ambos") else "Tipo de Vistoria"
     c_serv, c_prest = st.columns(2)
     with c_serv:
         tipo_serv_sel = st.selectbox(rotulo_serv, opcoes_serv, key=f"m_ag_serv_{nonce}_{empresa_sel}_{cat_emp}")
@@ -3893,7 +3893,7 @@ def modal_novo_agendamento(
     else:
         hora_escolhida_fmt = hora_sel_op
 
-    # Valor padrão editável (R$ 50 Instalação, R$ 30 Manutenção/Retirada ou valor padrão da empresa)
+    # Valor padrão editável (0,00 se sem controle financeiro; R$ 50/30/30 Rastreamento; ou padrão da empresa)
     val_key = f"m_ag_val_{nonce}"
     combo_key = f"m_ag_val_combo_{nonce}"
     combo_atual = f"{empresa_sel}|{tipo_serv_sel}"
@@ -4048,7 +4048,7 @@ def modal_finalizar_os(
         opcoes_serv = TIPOS_VISTORIA_OPCOES
         tipo_sugerido = imp.get("tipo_padrao", "Cautelar") if imp else "Cautelar"
 
-    rotulo_serv = "Tipo de Serviço" if categoria_emp == "Rastreamento" else "Tipo de Vistoria"
+    rotulo_serv = "Tipo de Serviço" if categoria_emp in ("Rastreamento", "Ambos") else "Tipo de Vistoria"
     idx_tipo = opcoes_serv.index(tipo_sugerido) if tipo_sugerido in opcoes_serv else 0
 
     prest_padrao = imp["prestador_nome"] if imp else PRESTADOR_PADRAO
@@ -4108,7 +4108,8 @@ def modal_finalizar_os(
     if float(valor_val) == 0.0:
         st.caption("Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro).")
 
-    if categoria_emp == "Vistoria":
+    eh_vistoria_escolhida = servico_escolhido in TIPOS_VISTORIA_OPCOES
+    if eh_vistoria_escolhida:
         st.markdown("**Modalidade**")
         mod_atual = st.session_state[mod_key]
         tv1, tv2 = st.columns(2)
@@ -4185,7 +4186,7 @@ def modal_finalizar_os(
                 return
 
         mod_escolhida = st.session_state.get(mod_key, "Nova")
-        tipo_final = f"{servico_escolhido} ({mod_escolhida})" if categoria_emp == "Vistoria" else servico_escolhido
+        tipo_final = f"{servico_escolhido} ({mod_escolhida})" if eh_vistoria_escolhida else servico_escolhido
         status_final = "Sem Cobrança" if float(valor_val) <= 0.0 else "Pendente"
 
         payload = {
@@ -4282,7 +4283,7 @@ def modal_editar_agendamento(
             "Rastreamento" if "ad rastreamento" in str(ea_emp).lower() else "Vistoria"
         )
         ea_opcoes_serv = opcoes_por_categoria(ea_cat)
-        rotulo_serv = "Tipo de Serviço" if ea_cat == "Rastreamento" else "Tipo de Vistoria"
+        rotulo_serv = "Tipo de Serviço" if ea_cat in ("Rastreamento", "Ambos") else "Tipo de Vistoria"
         idx_ts = ea_opcoes_serv.index(tipo_serv_ag) if tipo_serv_ag in ea_opcoes_serv else 0
 
         prest_atual = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
@@ -4711,7 +4712,7 @@ def modal_detalhes_os(
     emp_atual = vistoria.get("empresa_nome") or ""
     opcoes_emp = sorted({e for e in (nomes_empresas + [emp_atual]) if e})
     cat_emp = (mapa_empresas.get(emp_atual, {})).get("categoria_servico") or "Vistoria"
-    opcoes_serv = TIPOS_RASTREAMENTO_OPCOES if cat_emp == "Rastreamento" else TIPOS_VISTORIA_OPCOES
+    opcoes_serv = opcoes_por_categoria(cat_emp)
 
     prest_atual = (vistoria.get("prestador_nome") or PRESTADOR_PADRAO).strip()
     opcoes_prest = list(nomes_prestadores)
@@ -5457,10 +5458,15 @@ def modal_empresa(emp: dict, nonce: int):
     default_tipos = (
         parse_tipos_empresa(emp.get("tipo_vistoria"), e_cat)
         if editando
-        else (TIPOS_RASTREAMENTO_OPCOES if e_cat == "Rastreamento" else ["Cautelar"])
+        else (
+            ["Cautelar", "Instalação", "Manutenção", "Retirada"]
+            if e_cat == "Ambos"
+            else (TIPOS_RASTREAMENTO_OPCOES if e_cat == "Rastreamento" else ["Cautelar"])
+        )
     )
+    rotulo_tipos_emp = "Tipos de Serviço" if e_cat == "Ambos" else ("Tipo de Serviço" if e_cat == "Rastreamento" else "Tipo de Vistoria")
     e_tipos = st.multiselect(
-        "Tipo de Serviço" if e_cat == "Rastreamento" else "Tipo de Vistoria",
+        rotulo_tipos_emp,
         e_opcoes,
         default=default_tipos,
         key=f"m_emp_tipos_{nonce}_{e_cat}",
@@ -5832,7 +5838,7 @@ def modal_gerenciar_os_empresa(
     os_id = os_sel["id"]
 
     cat_emp = (mapa_empresas.get(emp_nome, {})).get("categoria_servico") or "Vistoria"
-    opcoes_serv = TIPOS_RASTREAMENTO_OPCOES if cat_emp == "Rastreamento" else TIPOS_VISTORIA_OPCOES
+    opcoes_serv = opcoes_por_categoria(cat_emp)
     opcoes_emp = sorted({e for e in (nomes_empresas + [emp_nome]) if e})
 
     prest_atual = (os_sel.get("prestador_nome") or PRESTADOR_PADRAO).strip()
@@ -7077,13 +7083,21 @@ def tela_empresas():
         cat_emp = emp.get("categoria_servico") or "Vistoria"
         sem_fin_emp = bool(emp.get("sem_financeiro"))
         tipos_label = emp.get("tipo_vistoria") or opcoes_por_categoria(cat_emp)[0]
-        cat_badge = '<span class="cv-badge-red">📡 Rastreamento</span>' if cat_emp == "Rastreamento" else '<span class="cv-badge-purple">🔍 Vistoria</span>'
-        if cat_emp == "Rastreamento":
-            fin_txt = "Instalação R$ 50 • Manut./Retirada R$ 30 (editável)"
-        elif sem_fin_emp:
+
+        if cat_emp == "Ambos":
+            cat_badge = '<span class="cv-badge-purple">🔄 Vistoria e Rastreamento</span>'
+        elif cat_emp == "Rastreamento":
+            cat_badge = '<span class="cv-badge-red">📡 Rastreamento</span>'
+        else:
+            cat_badge = '<span class="cv-badge-purple">🔍 Vistoria</span>'
+
+        if sem_fin_emp:
             fin_txt = "Somente Agenda (Sem Cobrança)"
+        elif cat_emp == "Rastreamento":
+            fin_txt = "Instalação R$ 50 • Manut./Retirada R$ 30 (editável)"
         else:
             fin_txt = f"Paga dia {int(emp.get('dia_pagamento') or 15):02d} • {fmt_moeda(emp.get('valor_padrao', 0))}"
+
         titulo_emp_html = html_titulo_empresa(emp["nome"], mapa_empresas)
 
         render_html(
@@ -7169,7 +7183,6 @@ def tela_financeiro():
         """
     )
 
-    # Barra recolhida que abre a janela flutuante de Produção / Repasse por Prestador
     render_html('<span class="marker-prest-bar marker-hidden"></span>')
     if st.button("👷 Repasse / Produção por Prestador ▾", key="btn_open_modal_prest_fin", use_container_width=True):
         modal_producao_prestador(
