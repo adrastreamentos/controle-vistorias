@@ -13,6 +13,7 @@ import tempfile
 import time as time_mod
 import unicodedata
 import urllib.request
+import zipfile
 from datetime import date, datetime, time, timedelta, timezone
 from urllib.parse import quote, urlencode
 
@@ -65,6 +66,16 @@ SESSAO_TIMEOUT_SEGUNDOS = 3600  # 1 hora de inatividade
 CATEGORIAS_EMPRESA = ["Vistoria", "Rastreamento"]
 TIPOS_VISTORIA_OPCOES = ["Cautelar", "Sinistro", "Seguro", "Outra"]
 TIPOS_RASTREAMENTO_OPCOES = ["Instalação", "Manutenção", "Retirada"]
+VALORES_PADRAO_RASTREAMENTO = {
+    "Instalação": 50.0,
+    "Manutenção": 30.0,
+    "Retirada": 30.0,
+}
+
+PRESTADOR_PADRAO = "AD Rastreamento ADM"
+ESPECIALIDADES_PRESTADOR = ["Ambos", "Vistoria", "Rastreamento"]
+TIPOS_REPASSE_PRESTADOR = ["Fixo", "Percentual (%)"]
+
 DURACAO_ATENDIMENTO_MIN = 90
 HORARIOS_PADRAO = ["07:00", "08:30", "10:00", "13:00", "14:30", "16:00"]
 STATUS_ATIVOS = ("Agendada", "Pré-agendada")
@@ -72,7 +83,7 @@ STATUS_ATIVOS = ("Agendada", "Pré-agendada")
 COLUNAS_VISTORIA_LEVE = (
     "id, agendamento_id, empresa_id, empresa_nome, cliente_nome, endereco, "
     "veiculo, placa, data_vistoria, valor, tipo_vistoria, status_pagamento, "
-    "data_recebimento, created_at"
+    "data_recebimento, prestador_nome, created_at"
 )
 
 MESES_PT = {
@@ -222,19 +233,9 @@ DEFAULTS_SESSAO = {
     "aviso_expirado": False,
     "tema": "claro",
     "pagina": "Agenda",
-    "mostrar_novo_ag": False,
-    "mostrar_nova_os": False,
-    "mostrar_nova_emp": False,
-    "os_card_aberto_id": None,
-    "ag_edit_aberto_id": None,
-    "ag_edit_modo": "Corrigir",
-    "os_concl_aberto_id": None,
-    "emp_edit_aberto_id": None,
-    "fin_edit_aberto_id": None,
-    "pdf_card_aberto_id": None,
     "confirmacao_pendente": None,
-    "modalidade_os_map": {},
     "os_subaba": "OS do Dia",
+    "emp_subaba": "Empresas",
     "fin_mes": hoje_br().month,
     "fin_ano": hoje_br().year,
     "agenda_filtro": "Hoje",
@@ -243,17 +244,21 @@ DEFAULTS_SESSAO = {
     "cal_data_selecionada": hoje_br(),
     "cal_filtro_emp": None,
     "form_emp_ver": 0,
+    "form_prest_ver": 0,
     "form_ag_ver": 0,
     "form_os_ver": 0,
     "form_fer_ver": 0,
     "fin_edit_ver": 0,
+    "modal_nonce": 0,
     "aviso_sucesso": None,
     "aviso_alerta": None,
     "aviso_wa_acao": None,
     "fotos_abertas": set(),
     "pdfs_prontos": {},
     "pdfs_lote_prontos": {},
-    "calcular_rotas_lista": False,
+    "pdfs_prest_prontos": {},
+    "addr_sugestoes": {},
+    "addr_aviso": {},
     "gcal_ultima_sync": 0.0,
 }
 
@@ -263,16 +268,13 @@ for _k, _v in DEFAULTS_SESSAO.items():
 
 
 def fechar_paineis_abertos():
-    st.session_state.os_card_aberto_id = None
-    st.session_state.ag_edit_aberto_id = None
-    st.session_state.os_concl_aberto_id = None
-    st.session_state.emp_edit_aberto_id = None
-    st.session_state.fin_edit_aberto_id = None
-    st.session_state.pdf_card_aberto_id = None
     st.session_state.confirmacao_pendente = None
-    st.session_state.mostrar_novo_ag = False
-    st.session_state.mostrar_nova_os = False
-    st.session_state.mostrar_nova_emp = False
+
+
+def proximo_nonce() -> int:
+    st.session_state.modal_nonce = int(st.session_state.get("modal_nonce", 0)) + 1
+    st.session_state.confirmacao_pendente = None
+    return st.session_state.modal_nonce
 
 
 # =========================================================
@@ -463,6 +465,12 @@ def _gerar_css_tema(modo: str) -> str:
             --nav-shadow: {cores['nav_shadow']};
         }}
 
+        @keyframes cvPulseRed {{
+            0% {{ box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.55); }}
+            70% {{ box-shadow: 0 0 0 8px rgba(225, 29, 72, 0); }}
+            100% {{ box-shadow: 0 0 0 0 rgba(225, 29, 72, 0); }}
+        }}
+
         .stApp, [data-testid="stAppViewContainer"] {{
             background-color: var(--bg) !important;
             color: var(--text) !important;
@@ -475,6 +483,20 @@ def _gerar_css_tema(modo: str) -> str:
             max-width: 860px !important;
             padding-top: 2.7rem !important;
             padding-bottom: 6.5rem !important;
+        }}
+
+        /* MODAIS FLUTUANTES (@st.dialog) NO TEMA DO APP */
+        div[role="dialog"],
+        [data-testid="stDialog"] div[role="dialog"] {{
+            background-color: var(--surface) !important;
+            color: var(--text) !important;
+            border: 1.5px solid var(--border) !important;
+            border-radius: 20px !important;
+            box-shadow: 0 22px 60px rgba(15, 10, 35, 0.45) !important;
+        }}
+        div[role="dialog"] h1, div[role="dialog"] h2, div[role="dialog"] h3,
+        div[role="dialog"] p, div[role="dialog"] label {{
+            color: var(--text) !important;
         }}
 
         h1, h2, h3, h4, h5, h6,
@@ -679,6 +701,34 @@ def _gerar_css_tema(modo: str) -> str:
             margin: 0 !important;
         }}
 
+        /* LINHA ENDEREÇO + CEP + LUPA 🔍 */
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-end !important;
+            gap: 6px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) > div[data-testid="column"] {{
+            min-width: 0 !important;
+            width: auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) > div:nth-child(1) {{
+            flex: 2.5 1 0% !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) > div:nth-child(2) {{
+            flex: 1.25 1 0% !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) > div:nth-child(3) {{
+            flex: 0 0 46px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-addr-row-marker) > div:nth-child(3) button {{
+            min-height: 41px !important;
+            height: 41px !important;
+            padding: 0 !important;
+        }}
+
         /* PÍLULAS DE FILTRO COMPACTAS EM 1 LINHA */
         div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) {{
             display: flex !important;
@@ -701,6 +751,39 @@ def _gerar_css_tema(modo: str) -> str:
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-filter-row-marker) button p {{
             font-size: 0.78rem !important;
+        }}
+
+        /* PÍLULA VERMELHA PULSANTE DE ATRASADAS */
+        div[data-testid="stElementContainer"]:has(.marker-pill-pulse) + div[data-testid="stElementContainer"] button,
+        div.element-container:has(.marker-pill-pulse) + div.element-container button {{
+            background: var(--red-grad) !important;
+            border: 1.5px solid #FF8FA3 !important;
+            color: #FFFFFF !important;
+            animation: cvPulseRed 1.8s infinite !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-pill-pulse) + div[data-testid="stElementContainer"] button p,
+        div.element-container:has(.marker-pill-pulse) + div.element-container button p {{
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+        }}
+
+        /* BARRA RECOLHIDA DE PRESTADORES NO FINANCEIRO */
+        div[data-testid="stElementContainer"]:has(.marker-prest-bar) + div[data-testid="stElementContainer"] button,
+        div.element-container:has(.marker-prest-bar) + div.element-container button {{
+            background: var(--surface) !important;
+            border: 1.5px solid var(--purple-soft-border) !important;
+            border-left: 5px solid var(--purple) !important;
+            color: var(--purple-soft-text) !important;
+            border-radius: 13px !important;
+            min-height: 44px !important;
+            font-weight: 800 !important;
+            box-shadow: var(--shadow) !important;
+            margin-bottom: 8px !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.marker-prest-bar) + div[data-testid="stElementContainer"] button p,
+        div.element-container:has(.marker-prest-bar) + div.element-container button p {{
+            color: var(--purple-soft-text) !important;
+            font-size: 0.90rem !important;
         }}
 
         /* LINHA COMPACTA: + NOVO AGENDAMENTO | SYNC GOOGLE */
@@ -760,127 +843,6 @@ def _gerar_css_tema(modo: str) -> str:
             color: var(--confirm-text);
             opacity: 0.9;
             margin-bottom: 8px;
-        }}
-
-        /* DESTAQUE: PRÓXIMO ATENDIMENTO + RADAR PRÓXIMOS DIAS */
-        .cv-next-card {{
-            background: var(--next-card-bg);
-            border: 1.5px solid var(--next-card-border);
-            border-left: 6px solid var(--next-card-border);
-            border-radius: 15px;
-            padding: 13px 15px;
-            margin-bottom: 10px;
-            box-shadow: var(--shadow);
-        }}
-        .cv-next-card-late {{
-            background: var(--late-card-bg);
-            border: 1.5px solid var(--late-card-border);
-            border-left: 6px solid var(--red);
-            border-radius: 15px;
-            padding: 13px 15px;
-            margin-bottom: 10px;
-            box-shadow: var(--shadow);
-        }}
-        .cv-next-top {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-bottom: 6px;
-        }}
-        .cv-next-kicker {{
-            font-size: 0.78rem;
-            font-weight: 800;
-            letter-spacing: 0.3px;
-            color: var(--text);
-            text-transform: uppercase;
-        }}
-        .cv-next-countdown {{
-            background: var(--next-pill-bg);
-            color: var(--next-pill-text);
-            font-weight: 800;
-            font-size: 0.76rem;
-            padding: 3px 10px;
-            border-radius: 999px;
-            display: inline-block;
-            white-space: nowrap;
-        }}
-        .cv-radar-head {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-bottom: 6px;
-            padding-bottom: 6px;
-            border-bottom: 1px solid var(--border);
-        }}
-        .cv-radar-title {{
-            font-weight: 800;
-            font-size: 0.95rem;
-            color: var(--text);
-        }}
-        .cv-radar-alarm-pill {{
-            background: var(--surface-soft);
-            border: 1px solid var(--border);
-            color: var(--muted);
-            font-size: 0.72rem;
-            font-weight: 700;
-            padding: 3px 9px;
-            border-radius: 999px;
-            white-space: nowrap;
-        }}
-        .cv-radar-day-title {{
-            font-weight: 800;
-            font-size: 0.88rem;
-            color: var(--text);
-            line-height: 1.25;
-        }}
-        .cv-radar-times {{
-            font-size: 0.80rem;
-            color: var(--muted);
-            margin-top: 2px;
-            line-height: 1.3;
-        }}
-        .cv-radar-divider {{
-            height: 1px;
-            background-color: var(--border);
-            margin: 6px 0;
-            opacity: 0.75;
-        }}
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) {{
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: center !important;
-            justify-content: space-between !important;
-            gap: 8px !important;
-        }}
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="stColumn"],
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="column"] {{
-            min-width: 0 !important;
-            width: auto !important;
-        }}
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="stColumn"]:nth-child(1),
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="column"]:nth-child(1) {{
-            flex: 1 1 auto !important;
-        }}
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="stColumn"]:nth-child(2),
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) > div[data-testid="column"]:nth-child(2) {{
-            flex: 0 0 auto !important;
-        }}
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) button {{
-            border-radius: 999px !important;
-            padding: 4px 10px !important;
-            min-height: 32px !important;
-            background-color: var(--surface-soft) !important;
-            border: 1px solid var(--border) !important;
-        }}
-        div[data-testid="stHorizontalBlock"]:has(.cv-radar-row-marker) button p {{
-            font-size: 0.75rem !important;
-            font-weight: 700 !important;
-            color: var(--text) !important;
         }}
 
         /* RESUMO POR EMPRESA */
@@ -1240,6 +1202,19 @@ def _gerar_css_tema(modo: str) -> str:
             color: var(--text);
             line-height: 1.35;
         }}
+        .cv-prest-summary-box {{
+            background: var(--purple-soft-bg);
+            border: 1px solid var(--purple-soft-border);
+            border-radius: 14px;
+            padding: 12px 14px;
+            margin: 8px 0 10px 0;
+        }}
+        .cv-prest-summary-val {{
+            font-size: 1.55rem;
+            font-weight: 800;
+            color: var(--purple-soft-text);
+            margin: 2px 0;
+        }}
 
         /* LOGOS PEQUENAS DAS EMPRESAS */
         .cv-badge-emp {{
@@ -1519,6 +1494,16 @@ def _gerar_css_tema(modo: str) -> str:
             border-radius: 999px;
             display: inline-block;
         }}
+        .cv-badge-prest {{
+            background: var(--surface-soft);
+            color: var(--text);
+            border: 1px solid var(--border);
+            font-weight: 700;
+            font-size: 0.73rem;
+            padding: 2px 9px;
+            border-radius: 999px;
+            display: inline-block;
+        }}
         .cv-slots-pills {{
             display: flex;
             flex-wrap: wrap;
@@ -1669,7 +1654,7 @@ def _gerar_css_tema(modo: str) -> str:
             color: #FFFFFF;
             border-radius: 18px;
             padding: 18px 20px;
-            margin: 10px 0 14px 0;
+            margin: 10px 0 12px 0;
             box-shadow: 0 10px 26px rgba(91, 23, 138, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.24);
         }}
         .cv-hero-label {{
@@ -2021,6 +2006,17 @@ def agendamento_ativo(ag: dict) -> bool:
     return ag.get("status") in STATUS_ATIVOS
 
 
+def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> float:
+    """Retorna o valor padrão editável: R$ 50/30/30 para Rastreamento ou valor padrão da empresa de Vistoria."""
+    emp_nome = str((emp_obj or {}).get("nome") or "").lower()
+    if categoria_emp == "Rastreamento" or "ad rastreamento" in emp_nome or tipo_serv in VALORES_PADRAO_RASTREAMENTO:
+        for k, v in VALORES_PADRAO_RASTREAMENTO.items():
+            if k.lower() in str(tipo_serv or "").lower():
+                return float(v)
+        return 50.0
+    return float((emp_obj or {}).get("valor_padrao") or 0.0)
+
+
 # =========================================================
 # FERIADOS E DATAS SEM ATENDIMENTO (COM CHAVE DE LIBERAÇÃO)
 # =========================================================
@@ -2037,7 +2033,6 @@ def limpar_cache_feriados():
 
 
 def obter_feriado_data(data_obj: date, feriados: list = None):
-    """Retorna o registro do feriado para uma data (priorizando data específica sobre recorrente)."""
     lista = feriados if feriados is not None else carregar_feriados()
     if not lista:
         return None
@@ -2054,31 +2049,13 @@ def obter_feriado_data(data_obj: date, feriados: list = None):
 
 
 def feriado_bloqueia_data(data_obj: date, feriados: list = None):
-    """Retorna (True, feriado) se for feriado fechado; (False, feriado_ou_None) se liberado ou normal."""
     fer = obter_feriado_data(data_obj, feriados)
     if fer and not bool(fer.get("trabalhar")):
         return True, fer
     return False, fer
 
 
-def proxima_ocorrencia_feriado(fer: dict, ref: date) -> date:
-    """Calcula a próxima data a partir de ref para ordenar os feriados em ordem cronológica."""
-    if fer.get("recorrente"):
-        m = int(fer.get("mes") or 1)
-        d = int(fer.get("dia") or 1)
-        for ano_try in (ref.year, ref.year + 1):
-            try:
-                cand = date(ano_try, m, d)
-            except ValueError:
-                cand = date(ano_try, m, min(d, 28))
-            if cand >= ref:
-                return cand
-        return date(ref.year + 1, m, min(d, 28))
-    return parse_data(fer.get("data_especifica"))
-
-
 def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list = None):
-    """Permite agendamentos de segunda a sábado (exceto feriados fechados), 07:00 às 16:00, almoço 11:30–13:00."""
     if data_obj.weekday() == 6:
         return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30 (último início às 16:00)."
     bloq_fer, fer = feriado_bloqueia_data(data_obj, feriados)
@@ -2097,7 +2074,6 @@ def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list =
 
 
 def proximo_dia_util_atendimento(data_obj: date, feriados: list = None) -> date:
-    """Se a data cair no domingo ou em feriado fechado, avança para o próximo dia com expediente."""
     lista_fer = feriados if feriados is not None else carregar_feriados()
     d = data_obj
     for _ in range(15):
@@ -2157,13 +2133,11 @@ def extrair_servico_os(texto: str, categoria: str = "Vistoria") -> str:
 
 
 def normalizar_busca(texto: str) -> str:
-    """Remove acentos e deixa minúsculo para busca inteligente."""
     t = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
 def corresponde_busca(reg: dict, termo: str) -> bool:
-    """Retorna True se todas as partes digitadas aparecerem em veículo, placa, cliente, empresa, OS, telefone ou endereço."""
     t_norm = normalizar_busca(termo)
     if not t_norm:
         return True
@@ -2178,6 +2152,7 @@ def corresponde_busca(reg: dict, termo: str) -> bool:
         str(reg.get("cliente_nome") or ""),
         str(reg.get("cliente_whatsapp") or ""),
         str(reg.get("empresa_nome") or ""),
+        str(reg.get("prestador_nome") or ""),
         str(reg.get("tipo_vistoria") or ""),
         str(reg.get("tipo_servico") or ""),
         str(reg.get("endereco") or ""),
@@ -2202,7 +2177,6 @@ def descrever_servico_whatsapp(categoria_emp: str, tipo_serv_ag: str) -> str:
 
 
 def eh_servico_vistoria(reg: dict, mapa_empresas: dict) -> bool:
-    """Identifica se o atendimento/OS é de vistoria (diferencia Vistoria x Rastreamento)."""
     tipo = str(reg.get("tipo_vistoria") or reg.get("tipo_servico") or "").lower()
     if any(p in tipo for p in ("instala", "retirad", "manuten")):
         return False
@@ -2367,6 +2341,13 @@ def link_rota_maps(destino: str) -> str:
     return f"https://www.google.com/maps/dir/?api=1&destination={quote(dest)}&travelmode=driving"
 
 
+def link_ver_maps(endereco: str) -> str:
+    end = str(endereco or "").strip()
+    if not end:
+        return ""
+    return f"https://www.google.com/maps/search/?api=1&query={quote(end)}"
+
+
 def comprimir_imagem_para_base64(arquivo_upload) -> str:
     img = Image.open(arquivo_upload)
     if img.mode in ("RGBA", "P"):
@@ -2378,7 +2359,6 @@ def comprimir_imagem_para_base64(arquivo_upload) -> str:
 
 
 def comprimir_logo_para_base64(arquivo_upload) -> str:
-    """Reduz a logo para um ícone bem leve (96x96 PNG) mantendo fundo transparente."""
     img = Image.open(arquivo_upload).convert("RGBA")
     resample = getattr(Image, "Resampling", Image).LANCZOS
     img.thumbnail((96, 96), resample)
@@ -2388,7 +2368,6 @@ def comprimir_logo_para_base64(arquivo_upload) -> str:
 
 
 def html_badge_empresa(emp_nome: str, mapa_empresas: dict, badge_cls: str) -> str:
-    """Renderiza a pílula da empresa com o símbolo pequeno ao lado do nome (se cadastrado)."""
     logo_b64 = ((mapa_empresas.get(emp_nome) or {}).get("logo_base64") or "").strip()
     if logo_b64:
         return (
@@ -2400,7 +2379,6 @@ def html_badge_empresa(emp_nome: str, mapa_empresas: dict, badge_cls: str) -> st
 
 
 def html_titulo_empresa(emp_nome: str, mapa_empresas: dict, titulo_cls: str = "cv-card-title") -> str:
-    """Renderiza o título da empresa (Empresas/Financeiro) com a logo circular pequena."""
     logo_b64 = ((mapa_empresas.get(emp_nome) or {}).get("logo_base64") or "").strip()
     if logo_b64:
         return (
@@ -2412,7 +2390,6 @@ def html_titulo_empresa(emp_nome: str, mapa_empresas: dict, titulo_cls: str = "c
 
 
 def html_empresa_inline(emp_nome: str, mapa_empresas: dict) -> str:
-    """Renderiza o símbolo pequenininho antes do nome da empresa nas linhas de OS concluída/PDF."""
     logo_b64 = ((mapa_empresas.get(emp_nome) or {}).get("logo_base64") or "").strip()
     if logo_b64:
         return f'<img class="cv-logo-inline" src="data:image/png;base64,{logo_b64}" alt="" />{esc(emp_nome)}'
@@ -2462,7 +2439,6 @@ def get_gcal_calendar_id() -> str:
 
 @st.cache_resource
 def get_gcal_service():
-    """Inicializa a API do Google Calendar usando os Secrets do Streamlit."""
     if not GCAL_LIBS_OK:
         return None
     raw = st.secrets.get("GOOGLE_CREDENTIALS_JSON")
@@ -2491,6 +2467,7 @@ def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: b
 
     emp = (ag.get("empresa_nome") or "").strip()
     serv = (ag.get("tipo_servico") or "Vistoria").strip()
+    prest = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
     cli = (ag.get("cliente_nome") or "").strip()
     wa = (ag.get("cliente_whatsapp") or "").strip()
     veic = (ag.get("veiculo") or "").strip()
@@ -2505,6 +2482,7 @@ def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: b
     linhas_desc = [
         f"Serviço: {serv}",
         f"Empresa: {emp or '-'}",
+        f"Prestador: {prest}",
         f"Cliente: {cli or '-'}",
         f"WhatsApp: {wa or '-'}",
         f"Veículo: {veic or '-'} | Placa: {placa or '-'}",
@@ -2515,11 +2493,11 @@ def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: b
 
     cat_emp = ((mapa_empresas or {}).get(emp) or {}).get("categoria_servico") or "Vistoria"
     if concluida:
-        cor_id = "10"  # Verde
+        cor_id = "10"
     elif cat_emp == "Rastreamento" or any(p in serv.lower() for p in ("instala", "manuten", "retirad")):
-        cor_id = "11"  # Vermelho
+        cor_id = "11"
     else:
-        cor_id = "3"   # Roxo
+        cor_id = "3"
 
     return {
         "summary": titulo,
@@ -2533,7 +2511,6 @@ def _gcal_montar_corpo_evento(ag: dict, mapa_empresas: dict = None, concluida: b
 
 
 def gcal_aplicar_lembretes(event_id: str):
-    """Aplica os 3 alarmes (12h, 2h e 30m) em eventos criados fora do app (ex.: IA WhatsApp)."""
     if not event_id:
         return
     service = get_gcal_service()
@@ -2607,7 +2584,7 @@ def _extrair_campo_rotulado(texto: str, rotulos: list) -> str:
         return ""
     alvos = "|".join(re.escape(r) for r in rotulos)
     proximos = (
-        r"(?=\s*\||\r?\n|\s+(?:Servi[çc]o|Tipo(?:\s+de\s+Servi[çc]o)?|Empresa|Cliente|Nome|"
+        r"(?=\s*\||\r?\n|\s+(?:Servi[çc]o|Tipo(?:\s+de\s+Servi[çc]o)?|Empresa|Prestador|Cliente|Nome|"
         r"WhatsApp|Telefone|Ve[íi]culo|Placa|Endere[çc]o|Obs(?:erva[çc][ãa]o)?)\s*:|$)"
     )
     m = re.search(rf"(?:^|[\|\n\s\-])(?:{alvos})\s*:\s*(.+?){proximos}", texto, flags=re.IGNORECASE)
@@ -2622,7 +2599,6 @@ def _encontrar_empresa_ad(mapa_empresas: dict = None) -> str:
 
 
 def _parse_evento_google(ev: dict, mapa_empresas: dict = None) -> dict:
-    """Separa os campos de eventos do Google Agenda e da IA do WhatsApp Business."""
     titulo_ev = (ev.get("summary") or "").strip()
     desc_raw = (ev.get("description") or "").strip()
     loc_ev = (ev.get("location") or "").strip()
@@ -2738,7 +2714,6 @@ def _parse_evento_google(ev: dict, mapa_empresas: dict = None) -> dict:
 
 
 def sincronizar_google_agenda(mapa_empresas: dict = None, todos_ags_cache: list = None):
-    """Sincroniza eventos nos dois sentidos entre Google Agenda e Supabase (com checagem de 90 min)."""
     service = get_gcal_service()
     if not service:
         return False, "Google Agenda não conectado (verifique Secrets e requirements.txt)."
@@ -2850,12 +2825,19 @@ def sincronizar_google_agenda(mapa_empresas: dict = None, todos_ags_cache: list 
             if any(horarios_colidem(hora_hhmm, h_oc) for h_oc in ocupados_por_dia.get(data_iso, [])):
                 continue
             dados_ev = _parse_evento_google(ev, mapa_empresas=mapa_empresas)
+            emp_obj_ev = (mapa_empresas or {}).get(dados_ev["empresa_nome"], {})
+            cat_ev = emp_obj_ev.get("categoria_servico") or (
+                "Rastreamento" if dados_ev["tipo_servico"] in TIPOS_RASTREAMENTO_OPCOES else "Vistoria"
+            )
+            val_prev_ev = valor_padrao_servico(emp_obj_ev, cat_ev, dados_ev["tipo_servico"])
             try:
                 supabase.table("agendamentos").insert(
                     {
                         "empresa_id": None,
                         "empresa_nome": dados_ev["empresa_nome"],
                         "tipo_servico": dados_ev["tipo_servico"],
+                        "prestador_nome": PRESTADOR_PADRAO,
+                        "valor_previsto": val_prev_ev,
                         "cliente_nome": dados_ev["cliente_nome"],
                         "cliente_whatsapp": dados_ev["cliente_whatsapp"],
                         "endereco": dados_ev["endereco"],
@@ -2900,7 +2882,7 @@ def sincronizar_google_agenda(mapa_empresas: dict = None, todos_ags_cache: list 
 
 # ===== FIM DA PARTE 1 — COLE A PARTE 2 LOGO ABAIXO =====
 # =========================================================
-# GEOLOCALIZAÇÃO ULTRA-RÁPIDA, PARALELA E BLINDADA
+# GEOLOCALIZAÇÃO, BUSCA GRATUITA (CEP + RUA) E ROTAS
 # =========================================================
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     r = 6371.0
@@ -2921,7 +2903,7 @@ def _normalizar_endereco_br(texto: str) -> str:
 
 def _extrair_contexto_cidade(endereco_base: str) -> str:
     partes = [p.strip() for p in str(endereco_base or "").split(",") if p.strip()]
-    return ", ".join(partes[-2:]) if len(partes) >= 2 else ""
+    return ", ".join(partes[-2:]) if len(partes) >= 2 else "Natal, RN"
 
 
 def _resolver_cep_viacep(texto: str) -> str:
@@ -2932,15 +2914,167 @@ def _resolver_cep_viacep(texto: str) -> str:
     try:
         req = urllib.request.Request(
             f"https://viacep.com.br/ws/{cep}/json/",
-            headers={"User-Agent": "ControleDeVistoriasAD/5.0"},
+            headers={"User-Agent": "ControleDeVistoriasAD/6.0"},
         )
-        with urllib.request.urlopen(req, timeout=1.4) as resp:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
             d = json.loads(resp.read().decode("utf-8"))
             if not d.get("erro"):
-                return ", ".join(p for p in (d.get("logradouro"), d.get("bairro"), d.get("localidade"), d.get("uf")) if p)
+                partes = [
+                    d.get("logradouro"),
+                    d.get("bairro"),
+                    f"{d.get('localidade')} - {d.get('uf')}" if d.get("localidade") and d.get("uf") else (d.get("localidade") or d.get("uf")),
+                    f"CEP {d.get('cep')}" if d.get("cep") else "",
+                ]
+                return ", ".join(p for p in partes if p)
     except Exception:
         return ""
     return ""
+
+
+def _buscar_photon_lista(query: str, bias_coord=None, limit: int = 5) -> list:
+    params = {"q": query, "limit": limit}
+    if bias_coord:
+        params["lat"] = f"{bias_coord[0]:.5f}"
+        params["lon"] = f"{bias_coord[1]:.5f}"
+    url = f"https://photon.komoot.io/api/?{urlencode(params)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/6.0"})
+    achados = []
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            dados = json.loads(resp.read().decode("utf-8"))
+            for feat in dados.get("features") or []:
+                props = feat.get("properties") or {}
+                pais = str(props.get("countrycode") or "").upper()
+                if pais and pais != "BR":
+                    continue
+                rua = props.get("street") or props.get("name") or ""
+                num = props.get("housenumber") or ""
+                bairro = props.get("district") or props.get("suburb") or ""
+                cidade = props.get("city") or props.get("county") or ""
+                estado = props.get("state") or ""
+                cep_p = props.get("postcode") or ""
+                partes = []
+                if rua:
+                    partes.append(f"{rua}, {num}" if num else rua)
+                if bairro and bairro.lower() not in rua.lower():
+                    partes.append(bairro)
+                if cidade:
+                    partes.append(f"{cidade} - {estado}" if estado else cidade)
+                if cep_p:
+                    partes.append(f"CEP {cep_p}")
+                texto_end = ", ".join(p for p in partes if p).strip()
+                if texto_end and texto_end not in achados:
+                    achados.append(texto_end)
+    except Exception:
+        return []
+    return achados
+
+
+def _buscar_nominatim_lista(query: str, limit: int = 5) -> list:
+    params = urlencode(
+        {
+            "q": query,
+            "format": "json",
+            "addressdetails": 1,
+            "limit": limit,
+            "countrycodes": "br",
+        }
+    )
+    url = f"https://nominatim.openstreetmap.org/search?{params}"
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "ControleDeVistoriasAD/6.0 (adrastreamentos@gmail.com)"}
+    )
+    achados = []
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            dados = json.loads(resp.read().decode("utf-8"))
+            for item in dados or []:
+                addr = item.get("address") or {}
+                rua = addr.get("road") or addr.get("pedestrian") or addr.get("suburb") or ""
+                num = addr.get("house_number") or ""
+                bairro = addr.get("suburb") or addr.get("neighbourhood") or addr.get("quarter") or ""
+                cidade = addr.get("city") or addr.get("town") or addr.get("municipality") or ""
+                estado = addr.get("state") or ""
+                cep_n = addr.get("postcode") or ""
+                partes = []
+                if rua:
+                    partes.append(f"{rua}, {num}" if num else rua)
+                if bairro and bairro.lower() != rua.lower():
+                    partes.append(bairro)
+                if cidade:
+                    partes.append(f"{cidade} - {estado}" if estado else cidade)
+                if cep_n:
+                    partes.append(f"CEP {cep_n}")
+                texto_end = ", ".join(p for p in partes if p).strip() or str(item.get("display_name") or "").strip()
+                if texto_end and texto_end not in achados:
+                    achados.append(texto_end)
+    except Exception:
+        return []
+    return achados
+
+
+def _buscar_google_places_se_configurado(query: str) -> list:
+    """Usa Google Maps automaticamente apenas se GOOGLE_MAPS_API_KEY existir nos Secrets."""
+    api_key = str(st.secrets.get("GOOGLE_MAPS_API_KEY", "") or "").strip()
+    if not api_key or len(query.strip()) < 3:
+        return []
+    try:
+        body = json.dumps({"textQuery": query, "languageCode": "pt-BR", "regionCode": "BR", "maxResultCount": 5}).encode("utf-8")
+        req = urllib.request.Request(
+            "https://places.googleapis.com/v1/places:searchText",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Goog-Api-Key": api_key,
+                "X-Goog-FieldMask": "places.formattedAddress,places.displayName",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            dados = json.loads(resp.read().decode("utf-8"))
+            achados = []
+            for p in dados.get("places") or []:
+                fa = str(p.get("formattedAddress") or "").strip()
+                if fa and fa not in achados:
+                    achados.append(fa)
+            return achados
+    except Exception:
+        return []
+
+
+def buscar_sugestoes_endereco(texto_end: str, cep_str: str = "", ponto_base: str = "") -> tuple:
+    """Retorna (lista_enderecos, via_cep_direto). Prioriza ViaCEP quando há CEP e busca gratuita de ruas no RN."""
+    cep_limpo = re.sub(r"\D", "", str(cep_str or ""))
+    if not cep_limpo:
+        m_cep = re.search(r"\b(\d{5})-?(\d{3})\b", str(texto_end or ""))
+        if m_cep:
+            cep_limpo = m_cep.group(1) + m_cep.group(2)
+
+    if len(cep_limpo) == 8:
+        res_cep = _resolver_cep_viacep(cep_limpo)
+        if res_cep:
+            return [res_cep], True
+
+    consulta = _normalizar_endereco_br(texto_end)
+    if len(consulta) < 3:
+        return [], False
+
+    # Se houver chave do Google Maps configurada nos Secrets, tenta primeiro
+    google_res = _buscar_google_places_se_configurado(consulta)
+    if google_res:
+        return google_res, False
+
+    bias_coord = geocodificar_endereco(ponto_base) if ponto_base else (-5.7945, -35.2110)
+    ctx_cid = _extrair_contexto_cidade(ponto_base) if ponto_base else "RN"
+    q_com_ctx = consulta if any(k in consulta.lower() for k in ("rn", "natal", "parnamirim", "sao goncalo", "são gonçalo", "macaiba", "macaíba")) else f"{consulta}, {ctx_cid}"
+
+    resultados = _buscar_photon_lista(q_com_ctx, bias_coord=bias_coord, limit=5)
+    if not resultados:
+        resultados = _buscar_nominatim_lista(q_com_ctx, limit=5)
+    if not resultados and q_com_ctx != consulta:
+        resultados = _buscar_photon_lista(consulta, bias_coord=bias_coord, limit=5) or _buscar_nominatim_lista(consulta, limit=5)
+
+    return resultados[:5], False
 
 
 def _buscar_photon(query: str, bias_coord=None):
@@ -2949,7 +3083,7 @@ def _buscar_photon(query: str, bias_coord=None):
         params["lat"] = f"{bias_coord[0]:.5f}"
         params["lon"] = f"{bias_coord[1]:.5f}"
     url = f"https://photon.komoot.io/api/?{urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/5.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/6.0"})
     try:
         with urllib.request.urlopen(req, timeout=1.4) as resp:
             dados = json.loads(resp.read().decode("utf-8"))
@@ -2966,7 +3100,7 @@ def _buscar_nominatim(query: str):
     params = urlencode({"q": query, "format": "json", "limit": 1, "countrycodes": "br"})
     url = f"https://nominatim.openstreetmap.org/search?{params}"
     req = urllib.request.Request(
-        url, headers={"User-Agent": "ControleDeVistoriasAD/5.0 (adrastreamentos@gmail.com)"}
+        url, headers={"User-Agent": "ControleDeVistoriasAD/6.0 (adrastreamentos@gmail.com)"}
     )
     try:
         with urllib.request.urlopen(req, timeout=1.5) as resp:
@@ -3043,7 +3177,7 @@ def calcular_distancia_rota(origem_end: str, destino_end: str, c_orig_pre=None):
     lat1, lon1 = c_orig
     lat2, lon2 = c_dest
     url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=false"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/5.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/6.0"})
     try:
         with urllib.request.urlopen(req, timeout=1.4) as resp:
             dados = json.loads(resp.read().decode("utf-8"))
@@ -3066,7 +3200,6 @@ def calcular_distancia_rota(origem_end: str, destino_end: str, c_orig_pre=None):
 
 
 def calcular_distancias_em_lote(ponto_base: str, lista_ags: list, max_espera: float = 2.2) -> dict:
-    """Calcula distâncias em paralelo com limite de espera para nunca travar a tela."""
     if not ponto_base or not lista_ags:
         return {}
     c_orig = geocodificar_endereco(ponto_base)
@@ -3113,6 +3246,126 @@ def calcular_distancias_em_lote(ponto_base: str, lista_ags: list, max_espera: fl
 
 
 # =========================================================
+# COMPONENTE REUTILIZÁVEL: ENDEREÇO + CEP + BOTÃO 🔍
+# =========================================================
+def _cb_set_state(chave: str, valor):
+    st.session_state[chave] = valor
+
+
+def _cb_add_set(chave: str, item):
+    conj = set(st.session_state.get(chave, set()))
+    conj.add(item)
+    st.session_state[chave] = conj
+
+
+def _cb_buscar_endereco(chave_uid: str, addr_key: str, cep_key: str, ponto_base: str):
+    end_txt = str(st.session_state.get(addr_key, "") or "").strip()
+    cep_txt = str(st.session_state.get(cep_key, "") or "").strip()
+    resultados, via_cep = buscar_sugestoes_endereco(end_txt, cep_txt, ponto_base=ponto_base)
+
+    if not resultados:
+        st.session_state.addr_sugestoes[chave_uid] = []
+        st.session_state.addr_aviso[chave_uid] = (
+            "warn",
+            "Não encontrei esse endereço. Digite o CEP (8 números) ou informe Rua, Bairro, Cidade.",
+        )
+    elif len(resultados) == 1 or via_cep:
+        st.session_state[addr_key] = resultados[0]
+        st.session_state.addr_sugestoes[chave_uid] = []
+        st.session_state.addr_aviso[chave_uid] = (
+            "ok",
+            "✅ Endereço preenchido! Acrescente o número da casa/prédio se precisar.",
+        )
+    else:
+        st.session_state.addr_sugestoes[chave_uid] = resultados
+        st.session_state.addr_aviso[chave_uid] = (
+            "info",
+            f"Encontrei {len(resultados)} opção(ões) — toque no endereço correto abaixo:",
+        )
+
+
+def _cb_selecionar_endereco(chave_uid: str, addr_key: str, end_escolhido: str):
+    st.session_state[addr_key] = end_escolhido
+    st.session_state.addr_sugestoes[chave_uid] = []
+    st.session_state.addr_aviso[chave_uid] = (
+        "ok",
+        "✅ Endereço selecionado! Acrescente o número se precisar.",
+    )
+
+
+def render_campo_endereco_com_busca(
+    chave_uid: str,
+    valor_inicial: str = "",
+    rotulo: str = "Endereço",
+    ponto_base: str = "",
+) -> str:
+    """Campo de Endereço + CEP lado a lado + lupa 🔍 que funciona dentro de @st.dialog sem fechar o modal."""
+    addr_key = f"addr_txt_{chave_uid}"
+    cep_key = f"addr_cep_{chave_uid}"
+
+    if addr_key not in st.session_state:
+        st.session_state[addr_key] = str(valor_inicial or "")
+    if cep_key not in st.session_state:
+        m_cep = re.search(r"\b(\d{5}-?\d{3})\b", str(valor_inicial or ""))
+        st.session_state[cep_key] = m_cep.group(1) if m_cep else ""
+
+    c_end, c_cep, c_lupa = st.columns([2.5, 1.25, 0.55])
+    with c_end:
+        render_html('<span class="cv-addr-row-marker marker-hidden"></span>')
+        endereco_val = st.text_input(
+            rotulo,
+            placeholder="Rua, nº, bairro, cidade",
+            key=addr_key,
+        )
+    with c_cep:
+        st.text_input(
+            "CEP",
+            placeholder="59000-000",
+            key=cep_key,
+        )
+    with c_lupa:
+        st.button(
+            "🔍",
+            key=f"btn_lupa_{chave_uid}",
+            type="primary",
+            help="Buscar endereço pelo CEP ou nome da rua",
+            on_click=_cb_buscar_endereco,
+            args=(chave_uid, addr_key, cep_key, ponto_base),
+            use_container_width=True,
+        )
+
+    aviso = st.session_state.addr_aviso.get(chave_uid)
+    if aviso:
+        tipo_av, msg_av = aviso
+        if tipo_av == "ok":
+            st.caption(msg_av)
+        elif tipo_av == "info":
+            st.caption(f"🔎 {msg_av}")
+        else:
+            st.warning(msg_av)
+
+    sugestoes = st.session_state.addr_sugestoes.get(chave_uid) or []
+    for idx_s, sug in enumerate(sugestoes):
+        st.button(
+            f"📍 {sug}",
+            key=f"sug_{chave_uid}_{idx_s}",
+            on_click=_cb_selecionar_endereco,
+            args=(chave_uid, addr_key, sug),
+            use_container_width=True,
+        )
+
+    if endereco_val.strip():
+        url_mapa = link_ver_maps(endereco_val.strip())
+        render_html(
+            f'<div style="margin:-4px 0 8px 0;font-size:0.76rem;">'
+            f'<a href="{url_mapa}" target="_blank" style="color:var(--purple);font-weight:700;text-decoration:none;">'
+            f'🗺️ Conferir localização no Google Maps ↗</a></div>'
+        )
+
+    return endereco_val.strip()
+
+
+# =========================================================
 # CONSULTAS AO BANCO COM CACHE SEGMENTADO E RÁPIDO
 # =========================================================
 @st.cache_data(ttl=600, show_spinner=False)
@@ -3131,6 +3384,61 @@ def carregar_empresas():
     except Exception as e:
         st.error(f"Erro ao carregar empresas: {e}")
         return []
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_prestadores():
+    try:
+        dados = supabase.table("vistorias_prestadores").select("*").order("nome").execute().data or []
+    except Exception:
+        dados = []
+
+    tem_padrao = any((p.get("nome") or "").strip().lower() == PRESTADOR_PADRAO.lower() for p in dados)
+    if not tem_padrao:
+        dados.insert(
+            0,
+            {
+                "id": None,
+                "nome": PRESTADOR_PADRAO,
+                "whatsapp": "",
+                "especialidade": "Ambos",
+                "tipo_repasse": "Fixo",
+                "valor_repasse": 0.0,
+                "ativo": True,
+            },
+        )
+    else:
+        dados.sort(key=lambda p: (0 if (p.get("nome") or "").strip().lower() == PRESTADOR_PADRAO.lower() else 1, (p.get("nome") or "").lower()))
+    return dados
+
+
+def listar_nomes_prestadores(prestadores: list = None, incluir_inativos: bool = False) -> list:
+    lista = prestadores if prestadores is not None else carregar_prestadores()
+    nomes = []
+    for p in lista:
+        if (not incluir_inativos) and (p.get("ativo") is False):
+            continue
+        n = (p.get("nome") or "").strip()
+        if n and n not in nomes:
+            nomes.append(n)
+    if PRESTADOR_PADRAO not in nomes:
+        nomes.insert(0, PRESTADOR_PADRAO)
+    return nomes
+
+
+def calcular_repasse_os(valor_os: float, prest_obj: dict) -> float:
+    """Calcula o repasse ao prestador externo para uma OS (AD Rastreamento ADM retorna 0)."""
+    if not prest_obj:
+        return 0.0
+    nome_p = (prest_obj.get("nome") or "").strip()
+    if nome_p.lower() == PRESTADOR_PADRAO.lower():
+        return 0.0
+    val_rep = float(prest_obj.get("valor_repasse") or 0.0)
+    if val_rep <= 0:
+        return 0.0
+    if "percent" in str(prest_obj.get("tipo_repasse") or "").lower():
+        return round(float(valor_os or 0.0) * (val_rep / 100.0), 2)
+    return round(val_rep, 2)
 
 
 @st.cache_data(ttl=180, show_spinner=False)
@@ -3176,6 +3484,10 @@ def limpar_cache_empresas():
     carregar_empresas.clear()
 
 
+def limpar_cache_prestadores():
+    carregar_prestadores.clear()
+
+
 def limpar_cache_agendamentos():
     carregar_agendamentos.clear()
 
@@ -3183,7 +3495,9 @@ def limpar_cache_agendamentos():
 def limpar_cache_vistorias():
     carregar_vistorias.clear()
     gerar_pdf_lote_cached.clear()
+    gerar_pdf_prestador_cached.clear()
     st.session_state.pdfs_lote_prontos = {}
+    st.session_state.pdfs_prest_prontos = {}
 
 
 def verificar_conflito_horario(data_iso: str, hora_hhmm: str, ignorar_id=None):
@@ -3208,7 +3522,7 @@ def verificar_conflito_horario(data_iso: str, hora_hhmm: str, ignorar_id=None):
 
 
 # =========================================================
-# PERGUNTA DE SEGURANÇA (2 CLIQUES: SIM / CANCELAR)
+# PERGUNTA DE SEGURANÇA (2 CLIQUES: COMPATÍVEL COM MODAIS)
 # =========================================================
 def render_caixa_confirmacao(
     conf_id: str,
@@ -3217,7 +3531,7 @@ def render_caixa_confirmacao(
     rotulo_sim: str = "✅ Sim, confirmar",
     cor_sim: str = "green",
 ) -> bool:
-    """Mostra caixa de confirmação inline e retorna True somente quando o usuário clicar em Sim."""
+    """Mostra caixa de confirmação inline (funciona na tela normal e dentro de @st.dialog sem fechar o modal)."""
     if st.session_state.get("confirmacao_pendente") != conf_id:
         return False
 
@@ -3244,16 +3558,15 @@ def render_caixa_confirmacao(
                 use_container_width=True,
             )
         with c_nao:
-            clicou_nao = st.button(
+            st.button(
                 "✖ Cancelar",
                 key=f"conf_nao_{conf_id}",
                 type="secondary",
+                on_click=_cb_set_state,
+                args=("confirmacao_pendente", None),
                 use_container_width=True,
             )
 
-        if clicou_nao:
-            st.session_state.confirmacao_pendente = None
-            st.rerun()
         if clicou_sim:
             st.session_state.confirmacao_pendente = None
             return True
@@ -3262,1014 +3575,7 @@ def render_caixa_confirmacao(
 
 
 # =========================================================
-# FORMULÁRIO DE ORDEM DE SERVIÇO (COM PERGUNTA DE SEGURANÇA)
-# =========================================================
-def render_formulario_os(mapa_empresas: dict, nomes_empresas: list, chave_prefixo: str, ag: dict = None):
-    hoje = hoje_br()
-    ver = st.session_state.form_os_ver
-    mod_key = f"{chave_prefixo}_{ver}"
-    if mod_key not in st.session_state.modalidade_os_map:
-        st.session_state.modalidade_os_map[mod_key] = "Nova"
-
-    imp = None
-    if ag is not None:
-        emp_nome_ag = ag.get("empresa_nome", "")
-        emp_info_ag = mapa_empresas.get(emp_nome_ag, {})
-        cat_ag = emp_info_ag.get("categoria_servico") or "Vistoria"
-        tipos_ag = parse_tipos_empresa(emp_info_ag.get("tipo_vistoria"), cat_ag)
-        imp = {
-            "agendamento_id": ag["id"],
-            "empresa_nome": emp_nome_ag,
-            "cliente_nome": ag.get("cliente_nome", ""),
-            "endereco": ag.get("endereco", ""),
-            "veiculo": ag.get("veiculo", ""),
-            "placa": ag.get("placa", ""),
-            "data_vistoria": ag.get("data_agendamento", hoje.isoformat()),
-            "valor_padrao": float(emp_info_ag.get("valor_padrao") or 0.0),
-            "tipo_padrao": ag.get("tipo_servico") or tipos_ag[0],
-        }
-
-    with st.container(border=True):
-        render_html(
-            '<div class="cv-banner-import">📋 Finalizar Ordem de Serviço — Dados do Atendimento</div>'
-            if imp
-            else '<div class="cv-banner-import">➕ Lançar Ordem de Serviço Avulsa (Serviço Já Realizado)</div>'
-        )
-
-        emp_padrao = imp["empresa_nome"] if imp else (nomes_empresas[0] if nomes_empresas else "")
-        if nomes_empresas:
-            idx_emp = nomes_empresas.index(emp_padrao) if emp_padrao in nomes_empresas else 0
-            empresa_sel = st.selectbox("Empresa", nomes_empresas, index=idx_emp, key=f"os_emp_{chave_prefixo}_{ver}")
-            emp_atual_obj = mapa_empresas[empresa_sel]
-            categoria_emp = emp_atual_obj.get("categoria_servico") or "Vistoria"
-            sem_financeiro = bool(emp_atual_obj.get("sem_financeiro"))
-            valor_sugerido = float(emp_atual_obj.get("valor_padrao") or 0.0)
-            opcoes_serv = opcoes_por_categoria(categoria_emp)
-            tipo_sugerido = parse_tipos_empresa(emp_atual_obj.get("tipo_vistoria"), categoria_emp)[0]
-            if imp and empresa_sel == imp.get("empresa_nome"):
-                if imp.get("valor_padrao"):
-                    valor_sugerido = float(imp["valor_padrao"])
-                if imp.get("tipo_padrao") in opcoes_serv:
-                    tipo_sugerido = imp["tipo_padrao"]
-        else:
-            empresa_sel = st.text_input("Empresa", value=emp_padrao, key=f"os_emp_txt_{chave_prefixo}_{ver}")
-            categoria_emp, sem_financeiro = "Vistoria", False
-            valor_sugerido = float(imp["valor_padrao"]) if imp else 0.0
-            opcoes_serv = TIPOS_VISTORIA_OPCOES
-            tipo_sugerido = imp.get("tipo_padrao", "Cautelar") if imp else "Cautelar"
-
-        if sem_financeiro:
-            st.info("📡 Empresa sem controle financeiro: salva apenas no Histórico/PDF (sem cobrança).")
-
-        rotulo_serv = "Tipo de Serviço (Rastreamento)" if categoria_emp == "Rastreamento" else "Tipo de Vistoria"
-        idx_tipo = opcoes_serv.index(tipo_sugerido) if tipo_sugerido in opcoes_serv else 0
-        servico_escolhido = st.selectbox(
-            rotulo_serv,
-            opcoes_serv,
-            index=idx_tipo,
-            key=f"os_cat_{chave_prefixo}_{ver}_{empresa_sel}_{categoria_emp}",
-        )
-
-        cliente_val = st.text_input(
-            "Cliente / Segurado (opcional)",
-            value=imp.get("cliente_nome", "") if imp else "",
-            key=f"os_cli_{chave_prefixo}_{ver}",
-        )
-        endereco_val = st.text_input(
-            "Endereço do Cliente",
-            value=imp.get("endereco", "") if imp else "",
-            key=f"os_end_{chave_prefixo}_{ver}",
-        )
-
-        v1, v2 = st.columns([2, 1])
-        with v1:
-            veiculo_val = st.text_input(
-                "Veículo",
-                value=imp.get("veiculo", "") if imp else "",
-                key=f"os_veic_{chave_prefixo}_{ver}",
-            )
-        with v2:
-            placa_val = st.text_input(
-                "Placa",
-                value=imp.get("placa", "") if imp else "",
-                key=f"os_placa_{chave_prefixo}_{ver}",
-            )
-
-        data_ini = parse_data(imp["data_vistoria"]) if (imp and imp.get("data_vistoria")) else hoje
-        if sem_financeiro:
-            data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"os_data_{chave_prefixo}_{ver}")
-            valor_val = 0.0
-        else:
-            c1, c2 = st.columns(2)
-            with c1:
-                data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"os_data_{chave_prefixo}_{ver}")
-            with c2:
-                valor_val = st.number_input(
-                    "Valor (R$)",
-                    min_value=0.0,
-                    value=valor_sugerido,
-                    step=1.0,
-                    format="%.2f",
-                    key=f"os_valor_{chave_prefixo}_{ver}_{empresa_sel}",
-                )
-
-        if categoria_emp == "Vistoria":
-            st.markdown("**Modalidade**")
-            mod_atual = st.session_state.modalidade_os_map[mod_key]
-            tv1, tv2 = st.columns(2)
-            with tv1:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                if st.button(
-                    "Nova",
-                    key=f"btn_mod_nova_{chave_prefixo}_{ver}",
-                    type="primary" if mod_atual == "Nova" else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state.modalidade_os_map[mod_key] = "Nova"
-                    st.rerun()
-            with tv2:
-                if st.button(
-                    "Renovação",
-                    key=f"btn_mod_renov_{chave_prefixo}_{ver}",
-                    type="primary" if mod_atual == "Renovação" else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state.modalidade_os_map[mod_key] = "Renovação"
-                    st.rerun()
-
-        st.markdown("**Foto do Veículo**")
-        modo_foto = st.radio(
-            "Origem da foto",
-            ["Galeria / Arquivo", "Câmera"],
-            horizontal=True,
-            label_visibility="collapsed",
-            key=f"os_modo_foto_{chave_prefixo}_{ver}",
-        )
-        foto_arquivo = (
-            st.file_uploader(
-                "Anexar foto do veículo",
-                type=["jpg", "jpeg", "png", "webp"],
-                label_visibility="collapsed",
-                key=f"os_upload_{chave_prefixo}_{ver}",
-            )
-            if modo_foto == "Galeria / Arquivo"
-            else st.camera_input("Capturar foto do veículo", key=f"os_cam_{chave_prefixo}_{ver}")
-        )
-
-        if foto_arquivo is not None:
-            p1, p2 = st.columns([1, 2])
-            with p1:
-                st.image(foto_arquivo, width=140)
-            with p2:
-                render_html('<span class="cv-badge-purple">✔ 1 foto anexada</span>')
-
-        conf_id_os = f"fin_os_{chave_prefixo}_{ver}"
-        render_html('<span class="marker-red marker-hidden"></span>')
-        if st.button("✔ Finalizar Ordem de Serviço", key=f"btn_concluir_os_{chave_prefixo}_{ver}", use_container_width=True):
-            if not empresa_sel.strip() or not veiculo_val.strip() or not placa_val.strip():
-                st.warning("Preencha Empresa, Veículo e Placa antes de finalizar.")
-            else:
-                st.session_state.confirmacao_pendente = conf_id_os
-                st.rerun()
-
-        detalhe_conf = f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • {servico_escolhido}"
-        if render_caixa_confirmacao(
-            conf_id_os,
-            "⚠️ Deseja realmente finalizar esta OS?",
-            f"{detalhe_conf} — só confirme se o serviço já foi realizado.",
-            rotulo_sim="✅ Sim, finalizar OS",
-            cor_sim="green",
-        ):
-            foto_b64 = None
-            if foto_arquivo is not None:
-                try:
-                    if hasattr(foto_arquivo, "seek"):
-                        foto_arquivo.seek(0)
-                    foto_b64 = comprimir_imagem_para_base64(foto_arquivo)
-                except Exception as e:
-                    st.error(f"Erro ao processar foto: {e}")
-                    return
-
-            mod_escolhida = st.session_state.modalidade_os_map.get(mod_key, "Nova")
-            tipo_final = f"{servico_escolhido} ({mod_escolhida})" if categoria_emp == "Vistoria" else servico_escolhido
-            status_final = "Sem Cobrança" if sem_financeiro else "Pendente"
-
-            payload = {
-                "agendamento_id": imp["agendamento_id"] if imp else None,
-                "empresa_id": None,
-                "empresa_nome": empresa_sel.strip(),
-                "cliente_nome": cliente_val.strip(),
-                "endereco": endereco_val.strip(),
-                "veiculo": veiculo_val.strip(),
-                "placa": placa_val.strip().upper(),
-                "data_vistoria": data_val.isoformat(),
-                "valor": 0.0 if sem_financeiro else float(valor_val),
-                "tipo_vistoria": tipo_final,
-                "foto_base64": foto_b64,
-                "status_pagamento": status_final,
-                "data_recebimento": None,
-            }
-            try:
-                supabase.table("vistorias").insert(payload).execute()
-                if imp and imp.get("agendamento_id"):
-                    supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", imp["agendamento_id"]).execute()
-                    if ag and ag.get("google_event_id"):
-                        gcal_atualizar_evento(ag.get("google_event_id"), ag, mapa_empresas=mapa_empresas, concluida=True)
-                    limpar_cache_agendamentos()
-                limpar_cache_vistorias()
-                st.session_state.os_card_aberto_id = None
-                st.session_state.mostrar_nova_os = False
-                st.session_state.form_os_ver += 1
-                st.session_state.aviso_sucesso = (
-                    "Serviço finalizado e salvo no Histórico (sem cobrança no Financeiro)!"
-                    if sem_financeiro
-                    else "Ordem de Serviço finalizada e enviada para o Financeiro!"
-                )
-                st.rerun()
-            except Exception as e:
-                st.error(f"Erro ao finalizar Ordem de Serviço: {e}")
-
-
-# =========================================================
-# PAINEL FIXO DE EDITAR / REAGENDAR / FRUSTRADA (COM TRAVAS)
-# =========================================================
-def render_painel_edicao_agendamento(ag: dict, mapa_empresas: dict, nomes_empresas: list, prefixo: str):
-    ver = st.session_state.form_ag_ver
-    feriados_edit = carregar_feriados()
-    emp_nome = ag.get("empresa_nome", "")
-    emp_info_ag = mapa_empresas.get(emp_nome, {})
-    cat_emp_ag = emp_info_ag.get("categoria_servico") or "Vistoria"
-    endereco_cli = (ag.get("endereco") or "").strip()
-    tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
-    obs_txt = (ag.get("observacao") or "").strip()
-    eh_pre_ag = ag.get("status") == "Pré-agendada"
-    modo_atual = st.session_state.ag_edit_modo
-    if modo_atual not in ("Corrigir", "Reagendar", "Frustrada"):
-        modo_atual = "Corrigir"
-
-    with st.container(border=True):
-        m1, m2, m3 = st.columns(3)
-        for idx, (col, chave_m, rotulo_m) in enumerate(
-            [(m1, "Corrigir", "✏️ Corrigir"), (m2, "Reagendar", "🔄 Reagendar"), (m3, "Frustrada", "❌ Frustrada")]
-        ):
-            with col:
-                if idx == 0:
-                    render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
-                if st.button(
-                    rotulo_m,
-                    key=f"{prefixo}_modo_{chave_m}_{ag['id']}_{ver}",
-                    type="primary" if modo_atual == chave_m else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state.ag_edit_modo = chave_m
-                    st.session_state.confirmacao_pendente = None
-                    st.rerun()
-
-        if modo_atual == "Corrigir":
-            opcoes_ag_emp = sorted({e for e in (nomes_empresas + [emp_nome]) if e})
-            if opcoes_ag_emp:
-                idx_ae = opcoes_ag_emp.index(emp_nome) if emp_nome in opcoes_ag_emp else 0
-                ea_emp = st.selectbox("Empresa", opcoes_ag_emp, index=idx_ae, key=f"{prefixo}_ea_emp_{ag['id']}_{ver}")
-            else:
-                ea_emp = st.text_input("Empresa", value=emp_nome, key=f"{prefixo}_ea_emp_t_{ag['id']}_{ver}")
-
-            ea_cat = (mapa_empresas.get(ea_emp, {})).get("categoria_servico") or (
-                "Rastreamento" if "ad rastreamento" in str(ea_emp).lower() else "Vistoria"
-            )
-            ea_opcoes_serv = opcoes_por_categoria(ea_cat)
-            rotulo_serv = "Tipo de Serviço" if ea_cat == "Rastreamento" else "Tipo de Vistoria"
-            idx_ts = ea_opcoes_serv.index(tipo_serv_ag) if tipo_serv_ag in ea_opcoes_serv else 0
-            ea_serv = st.selectbox(rotulo_serv, ea_opcoes_serv, index=idx_ts, key=f"{prefixo}_ea_serv_{ag['id']}_{ver}_{ea_cat}")
-
-            ac1, ac2 = st.columns(2)
-            with ac1:
-                ea_cli = st.text_input("Cliente", value=ag.get("cliente_nome") or "", key=f"{prefixo}_ea_cli_{ag['id']}_{ver}")
-            with ac2:
-                ea_wa = st.text_input("WhatsApp do Cliente", value=ag.get("cliente_whatsapp") or "", key=f"{prefixo}_ea_wa_{ag['id']}_{ver}")
-
-            ea_end = st.text_input("Endereço do Cliente", value=endereco_cli, key=f"{prefixo}_ea_end_{ag['id']}_{ver}")
-
-            av1, av2 = st.columns([2, 1])
-            with av1:
-                ea_veic = st.text_input("Veículo", value=ag.get("veiculo") or "", key=f"{prefixo}_ea_veic_{ag['id']}_{ver}")
-            with av2:
-                ea_placa = st.text_input("Placa", value=ag.get("placa") or "", key=f"{prefixo}_ea_placa_{ag['id']}_{ver}")
-
-            ad1, ad2 = st.columns(2)
-            with ad1:
-                ea_data = st.date_input("Data", value=parse_data(ag.get("data_agendamento")), format="DD/MM/YYYY", key=f"{prefixo}_ea_data_{ag['id']}_{ver}")
-            with ad2:
-                ea_hora = st.time_input("Horário", value=parse_hora(ag.get("hora_agendamento")), key=f"{prefixo}_ea_hora_{ag['id']}_{ver}")
-
-            ea_obs = st.text_area("📝 Observação / Motivo", value=obs_txt, height=70, key=f"{prefixo}_ea_obs_{ag['id']}_{ver}")
-
-            conf_id_del_ag = f"del_ag_{prefixo}_{ag['id']}_{ver}"
-            b1, b2 = st.columns([2.2, 1.0])
-            with b1:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                if st.button("💾 Salvar Alterações", key=f"{prefixo}_ea_save_{ag['id']}_{ver}", type="primary", use_container_width=True):
-                    hora_fmt = ea_hora.strftime("%H:%M")
-                    valido_h, msg_h = validar_horario_atendimento(ea_data, hora_fmt, feriados=feriados_edit)
-                    if not valido_h:
-                        st.error(msg_h)
-                    else:
-                        conflito = verificar_conflito_horario(ea_data.isoformat(), hora_fmt, ignorar_id=ag["id"])
-                        if conflito:
-                            st.error(
-                                f"⛔ Horário indisponível (faixa de 1h30)! Conflito em {ea_data.strftime('%d/%m/%Y')} às "
-                                f"{conflito.get('hora_agendamento', '')} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
-                            )
-                        else:
-                            mudou_data_hora = (
-                                str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
-                                or normalizar_hora(ag.get("hora_agendamento")) != hora_fmt
-                            )
-                            payload_upd = {
-                                "empresa_nome": ea_emp.strip(),
-                                "tipo_servico": ea_serv,
-                                "cliente_nome": ea_cli.strip(),
-                                "cliente_whatsapp": ea_wa.strip(),
-                                "endereco": ea_end.strip(),
-                                "veiculo": ea_veic.strip(),
-                                "placa": ea_placa.strip().upper(),
-                                "data_agendamento": ea_data.isoformat(),
-                                "hora_agendamento": hora_fmt,
-                                "observacao": ea_obs.strip(),
-                            }
-                            try:
-                                err_g = None
-                                if (not eh_pre_ag) or ag.get("google_event_id"):
-                                    novo_ev_id, err_g = gcal_atualizar_evento(
-                                        ag.get("google_event_id"),
-                                        payload_upd,
-                                        mapa_empresas=mapa_empresas,
-                                        concluida=False,
-                                    )
-                                    if novo_ev_id:
-                                        payload_upd["google_event_id"] = novo_ev_id
-                                supabase.table("agendamentos").update(payload_upd).eq("id", ag["id"]).execute()
-                                limpar_cache_agendamentos()
-                                st.session_state.ag_edit_aberto_id = None
-                                st.session_state.confirmacao_pendente = None
-                                st.session_state.form_ag_ver += 1
-                                st.session_state.aviso_sucesso = (
-                                    "Pré-agendamento atualizado!"
-                                    if eh_pre_ag
-                                    else "Agendamento atualizado e sincronizado com o Google Agenda!"
-                                )
-                                if mudou_data_hora:
-                                    msg_alt = mensagem_reagendamento_whatsapp(
-                                        ea_cli.strip(),
-                                        ea_cat,
-                                        ea_serv,
-                                        ea_veic.strip(),
-                                        ea_placa.strip().upper(),
-                                        ea_data.isoformat(),
-                                        hora_fmt,
-                                    )
-                                    st.session_state.aviso_wa_acao = {
-                                        "tipo": "reagendamento",
-                                        "titulo": f"🔄 Horário alterado para {ea_data.strftime('%d/%m/%Y')} às {hora_fmt}",
-                                        "subtitulo": f"{ea_cli.strip() or 'Cliente'} • {ea_veic.strip()} — toque abaixo para avisar o cliente no WhatsApp:",
-                                        "url": link_whatsapp_com_fallback(ea_wa.strip(), msg_alt),
-                                        "rotulo": "💬 Avisar Reagendamento no WhatsApp",
-                                    }
-                                if err_g:
-                                    st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"Erro ao salvar alterações: {e}")
-            with b2:
-                render_html('<span class="marker-red marker-hidden"></span>')
-                if st.button("🗑️ Excluir", key=f"{prefixo}_ea_del_{ag['id']}_{ver}", use_container_width=True):
-                    st.session_state.confirmacao_pendente = conf_id_del_ag
-                    st.rerun()
-
-            if render_caixa_confirmacao(
-                conf_id_del_ag,
-                "⚠️ Deseja realmente excluir este agendamento?",
-                f"{ag.get('veiculo') or 'Veículo'} ({ag.get('placa') or '-'}) • {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')} será removido da agenda e do Google Agenda.",
-                rotulo_sim="🗑️ Sim, excluir",
-                cor_sim="red",
-            ):
-                msg_canc_del = mensagem_cancelamento_whatsapp(
-                    ag.get("cliente_nome", ""),
-                    cat_emp_ag,
-                    tipo_serv_ag,
-                    ag.get("veiculo", ""),
-                    ag.get("placa", ""),
-                    ag.get("data_agendamento", ""),
-                    ag.get("hora_agendamento", ""),
-                )
-                gcal_excluir_evento(ag.get("google_event_id"))
-                supabase.table("agendamentos").delete().eq("id", ag["id"]).execute()
-                limpar_cache_agendamentos()
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.os_card_aberto_id = None
-                st.session_state.aviso_sucesso = "Agendamento excluído do app e do Google Agenda."
-                st.session_state.aviso_wa_acao = {
-                    "tipo": "cancelamento",
-                    "titulo": "❌ Agendamento cancelado / excluído",
-                    "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} ({fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}) — toque abaixo para avisar no WhatsApp:",
-                    "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_canc_del),
-                    "rotulo": "💬 Avisar Cancelamento no WhatsApp",
-                }
-                st.rerun()
-
-        elif modo_atual == "Reagendar":
-            todos_ags_cache = carregar_agendamentos(apenas_agendadas=False)
-            st.caption(f"Agendamento atual: **{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}**")
-            data_base_r = hoje_br() + timedelta(days=1) if parse_data(ag.get("data_agendamento")) <= hoje_br() else parse_data(ag.get("data_agendamento"))
-            data_padrao_reag = proximo_dia_util_atendimento(data_base_r, feriados=feriados_edit)
-
-            rc1, rc2 = st.columns(2)
-            with rc1:
-                nova_data_r = st.date_input("Nova Data", value=data_padrao_reag, format="DD/MM/YYYY", key=f"{prefixo}_reag_data_{ag['id']}_{ver}")
-            _, disp_reag = obter_horarios_status(todos_ags_cache, nova_data_r.isoformat(), ignorar_id=ag["id"], feriados=feriados_edit)
-            with rc2:
-                hora_r_sel = st.selectbox("Novo Horário Disponível", disp_reag + ["Outro horário..."], key=f"{prefixo}_reag_hsel_{ag['id']}_{ver}_{nova_data_r.isoformat()}")
-
-            if hora_r_sel == "Outro horário...":
-                nova_hora_fmt = st.time_input("Informe o novo horário", value=parse_hora(ag.get("hora_agendamento")), key=f"{prefixo}_reag_hcustom_{ag['id']}_{ver}_{nova_data_r.isoformat()}").strftime("%H:%M")
-            else:
-                nova_hora_fmt = hora_r_sel
-
-            bloq_fer_r, fer_r = feriado_bloqueia_data(nova_data_r, feriados_edit)
-            if nova_data_r.weekday() == 6:
-                st.error("⛔ Domingos bloqueados: escolha uma data de segunda a sábado.")
-            elif bloq_fer_r:
-                st.error(f"🚫 Feriado sem atendimento: {fer_r.get('descricao', 'Feriado')}. Libere este feriado no calendário se quiser atender nesta data.")
-            elif fer_r:
-                st.info(f"✅ Feriado com atendimento liberado: {fer_r.get('descricao', 'Feriado')}.")
-
-            motivo_reag = st.text_area("Motivo do Reagendamento (Observação)", placeholder="Ex: Não deu tempo de chegar / Cliente pediu para remarcar / Imprevisto na rota", height=75, key=f"{prefixo}_reag_obs_{ag['id']}_{ver}")
-
-            conf_id_reag = f"reag_ag_{prefixo}_{ag['id']}_{ver}"
-            if st.button("🔄 Reagendar Atendimento", key=f"{prefixo}_reag_btn_{ag['id']}_{ver}", type="primary", use_container_width=True):
-                valido_r, msg_r = validar_horario_atendimento(nova_data_r, nova_hora_fmt, feriados=feriados_edit)
-                if not valido_r:
-                    st.error(msg_r)
-                else:
-                    conflito_r = verificar_conflito_horario(nova_data_r.isoformat(), nova_hora_fmt, ignorar_id=ag["id"])
-                    if conflito_r:
-                        st.error(
-                            f"⛔ Horário indisponível (faixa de 1h30)! Conflito em {nova_data_r.strftime('%d/%m/%Y')} às "
-                            f"{conflito_r.get('hora_agendamento', '')} ({conflito_r.get('empresa_nome', '')} — {conflito_r.get('veiculo', '')})."
-                        )
-                    else:
-                        st.session_state.confirmacao_pendente = conf_id_reag
-                        st.rerun()
-
-            if render_caixa_confirmacao(
-                conf_id_reag,
-                f"⚠️ Deseja realmente reagendar para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}?",
-                f"{ag.get('veiculo') or 'Veículo'} ({ag.get('placa') or '-'}) sairá de {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}.",
-                rotulo_sim="✅ Sim, reagendar",
-                cor_sim="purple",
-            ):
-                data_ant = fmt_data_br(ag.get("data_agendamento"))
-                hora_ant = ag.get("hora_agendamento", "")
-                obs_final = f"Reagendado de {data_ant} {hora_ant}: {motivo_reag.strip()}" if motivo_reag.strip() else f"Reagendado de {data_ant} {hora_ant}"
-                novo_status_r = "Pré-agendada" if eh_pre_ag else "Agendada"
-                ag_reag = {
-                    **ag,
-                    "data_agendamento": nova_data_r.isoformat(),
-                    "hora_agendamento": nova_hora_fmt,
-                    "status": novo_status_r,
-                    "observacao": obs_final,
-                }
-                try:
-                    err_g = None
-                    upd_reag = {
-                        "data_agendamento": nova_data_r.isoformat(),
-                        "hora_agendamento": nova_hora_fmt,
-                        "status": novo_status_r,
-                        "observacao": obs_final,
-                    }
-                    if novo_status_r == "Agendada" or ag.get("google_event_id"):
-                        novo_ev_id, err_g = gcal_atualizar_evento(
-                            ag.get("google_event_id"),
-                            ag_reag,
-                            mapa_empresas=mapa_empresas,
-                            concluida=False,
-                        )
-                        if novo_ev_id:
-                            upd_reag["google_event_id"] = novo_ev_id
-                    supabase.table("agendamentos").update(upd_reag).eq("id", ag["id"]).execute()
-                    limpar_cache_agendamentos()
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.form_ag_ver += 1
-                    st.session_state.cal_data_selecionada = nova_data_r
-                    st.session_state.cal_mes = nova_data_r.month
-                    st.session_state.cal_ano = nova_data_r.year
-                    st.session_state.aviso_sucesso = (
-                        f"Pré-agendamento remarcado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}!"
-                        if eh_pre_ag
-                        else f"Atendimento reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt} e atualizado no Google Agenda!"
-                    )
-                    msg_reag_wa = mensagem_reagendamento_whatsapp(
-                        ag.get("cliente_nome", ""),
-                        cat_emp_ag,
-                        tipo_serv_ag,
-                        ag.get("veiculo", ""),
-                        ag.get("placa", ""),
-                        nova_data_r.isoformat(),
-                        nova_hora_fmt,
-                    )
-                    st.session_state.aviso_wa_acao = {
-                        "tipo": "reagendamento",
-                        "titulo": f"🔄 Reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}",
-                        "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para enviar a confirmação ao cliente no WhatsApp:",
-                        "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_reag_wa),
-                        "rotulo": "💬 Avisar Reagendamento no WhatsApp",
-                    }
-                    if err_g:
-                        st.session_state.aviso_alerta = f"Reagendado no app, mas aviso no Google Agenda: {err_g}"
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao reagendar: {e}")
-
-        else:
-            st.caption("Marca o atendimento em vermelho com o motivo e libera o horário antigo na agenda.")
-            motivo_frust = st.text_area("Motivo / Observação", value=obs_txt, placeholder="Ex: Não deu tempo de atender hoje / Cliente não estava no local / Aguardando reagendamento", height=75, key=f"{prefixo}_frust_obs_{ag['id']}_{ver}")
-            conf_id_frust = f"frust_ag_{prefixo}_{ag['id']}_{ver}"
-            render_html('<span class="marker-red marker-hidden"></span>')
-            if st.button("❌ Marcar como Frustrada", key=f"{prefixo}_frust_btn_{ag['id']}_{ver}", use_container_width=True):
-                st.session_state.confirmacao_pendente = conf_id_frust
-                st.rerun()
-
-            if render_caixa_confirmacao(
-                conf_id_frust,
-                "⚠️ Deseja realmente marcar este atendimento como Frustrada?",
-                "O horário será liberado na agenda e o evento removido do Google Agenda.",
-                rotulo_sim="❌ Sim, marcar frustrada",
-                cor_sim="red",
-            ):
-                obs_f = motivo_frust.strip() or "Atendimento frustrado — aguardando reagendamento"
-                try:
-                    gcal_excluir_evento(ag.get("google_event_id"))
-                    supabase.table("agendamentos").update(
-                        {"status": "Frustrada", "observacao": obs_f, "google_event_id": None}
-                    ).eq("id", ag["id"]).execute()
-                    limpar_cache_agendamentos()
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.form_ag_ver += 1
-                    st.session_state.aviso_sucesso = "Atendimento marcado como Frustrada e horário liberado na agenda."
-                    msg_frust_wa = mensagem_cancelamento_whatsapp(
-                        ag.get("cliente_nome", ""),
-                        cat_emp_ag,
-                        tipo_serv_ag,
-                        ag.get("veiculo", ""),
-                        ag.get("placa", ""),
-                        ag.get("data_agendamento", ""),
-                        ag.get("hora_agendamento", ""),
-                    )
-                    st.session_state.aviso_wa_acao = {
-                        "tipo": "cancelamento",
-                        "titulo": "❌ Atendimento marcado como Cancelado / Frustrado",
-                        "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para avisar o cliente no WhatsApp:",
-                        "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_frust_wa),
-                        "rotulo": "💬 Avisar Cancelamento no WhatsApp",
-                    }
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao marcar como frustrada: {e}")
-
-
-# =========================================================
-# CARD DE AGENDAMENTO (COM PERGUNTA DE SEGURANÇA + ROTA)
-# =========================================================
-def render_card_agendamento(
-    ag: dict,
-    mapa_empresas: dict,
-    nomes_empresas: list,
-    prefixo: str,
-    ponto_base: str = "",
-    dist_info: dict = None,
-    eh_mais_proximo: bool = False,
-    mostrar_data: bool = False,
-):
-    emp_nome = ag.get("empresa_nome", "")
-    emp_info = mapa_empresas.get(emp_nome, {})
-    categoria_emp = emp_info.get("categoria_servico") or (
-        "Rastreamento" if "ad rastreamento" in emp_nome.lower() else "Vistoria"
-    )
-    sem_fin = bool(emp_info.get("sem_financeiro")) or ("ad rastreamento" in emp_nome.lower())
-    eh_rastreamento = not eh_servico_vistoria(ag, mapa_empresas)
-    badge_cls = "cv-badge-red" if eh_rastreamento else "cv-badge-purple"
-    emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
-
-    status_ag = ag.get("status") or "Agendada"
-    concluida = status_ag == "Concluida"
-    frustrada = status_ag == "Frustrada"
-    pre_agendada = status_ag == "Pré-agendada"
-    atrasada = agendamento_esta_atrasado(ag)
-    alerta_vermelho = frustrada or atrasada
-
-    endereco_cli = (ag.get("endereco") or "").strip()
-    tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
-    obs_txt = (ag.get("observacao") or "").strip()
-    reagendada = (not concluida) and (not frustrada) and ("reagendado de" in obs_txt.lower())
-
-    card_uid = f"{prefixo}_{ag['id']}"
-    os_aberta_neste_card = st.session_state.os_card_aberto_id == card_uid
-    edit_aberto_neste_card = st.session_state.ag_edit_aberto_id == card_uid
-
-    nome_cli = (ag.get("cliente_nome") or "").strip()
-    saudacao = f"Olá {nome_cli}, tudo bem?" if nome_cli else "Olá, tudo bem?"
-    desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
-
-    if concluida and eh_servico_vistoria(ag, mapa_empresas):
-        msg_wa = mensagem_oferta_rastreador(nome_cli, ag.get("veiculo", ""), ag.get("placa", ""), ag.get("data_agendamento", ""))
-        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
-        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a>'
-    elif pre_agendada:
-        msg_wa = mensagem_pre_agendamento_whatsapp(
-            nome_cli,
-            ag.get("veiculo", ""),
-            ag.get("placa", ""),
-            ag.get("data_agendamento", ""),
-            ag.get("hora_agendamento", ""),
-            obs_txt,
-        )
-        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
-        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Pedir Docs / Contrato</a>'
-    elif frustrada:
-        msg_wa = mensagem_cancelamento_whatsapp(
-            nome_cli,
-            categoria_emp,
-            tipo_serv_ag,
-            ag.get("veiculo", ""),
-            ag.get("placa", ""),
-            ag.get("data_agendamento", ""),
-            ag.get("hora_agendamento", ""),
-        )
-        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
-        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">❌ Avisar Cancelamento</a>'
-    elif reagendada and not atrasada:
-        msg_wa = mensagem_reagendamento_whatsapp(
-            nome_cli,
-            categoria_emp,
-            tipo_serv_ag,
-            ag.get("veiculo", ""),
-            ag.get("placa", ""),
-            ag.get("data_agendamento", ""),
-            ag.get("hora_agendamento", ""),
-        )
-        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
-        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">🔄 Avisar Reagendamento</a>'
-    else:
-        placa_msg = f" (Placa {ag.get('placa', '')})" if (ag.get("placa") or "").strip() else ""
-        if alerta_vermelho:
-            msg_wa = (
-                f"{saudacao} Sobre seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
-                f"{placa_msg}, gostaria de combinar um novo horário/data com você."
-            )
-        else:
-            msg_wa = (
-                f"{saudacao} Confirmando seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
-                f"{placa_msg} no dia {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
-            )
-        wa_url = link_whatsapp(ag.get("cliente_whatsapp", ""), msg_wa)
-        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
-
-    maps_url = link_rota_maps(endereco_cli)
-    maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Rota</a>' if (maps_url and not concluida) else ""
-
-    status_badge = ""
-    if concluida:
-        status_badge = '<span class="cv-badge-green">✅ Concluída</span>'
-    elif frustrada:
-        status_badge = '<span class="cv-badge-danger">❌ Frustrada</span>'
-    elif pre_agendada:
-        status_badge = '<span class="cv-badge-amber">⏳ Pré-agendado (Contrato)</span>'
-        if atrasada:
-            status_badge += ' <span class="cv-badge-danger">⚠️ Atrasada</span>'
-    elif atrasada:
-        status_badge = '<span class="cv-badge-danger">⚠️ Atrasada</span>'
-    elif reagendada:
-        status_badge = '<span class="cv-badge-amber">🔄 Reagendado</span>'
-
-    origem_badge = ""
-    if ag.get("origem") == "Site":
-        origem_badge = '<span class="cv-badge-site">🌐 Site</span>'
-    elif ag.get("origem") == "Google Agenda":
-        origem_badge = '<span class="cv-badge-amber">📆 Google</span>'
-
-    dist_badge_html = ""
-    if dist_info and not concluida:
-        aprox = "~" if dist_info.get("estimada") else ""
-        pill_cls = "cv-dist-pill-closest" if eh_mais_proximo else "cv-dist-pill"
-        star_txt = "⭐ Mais próximo • " if eh_mais_proximo else ""
-        dist_badge_html = f'<span class="{pill_cls}">{star_txt}{aprox}{fmt_km(dist_info["km"])} • ~{fmt_tempo(dist_info["minutos"])}</span>'
-
-    if mostrar_data:
-        dt_ag_obj = parse_data(ag.get("data_agendamento"))
-        topo_tempo = f"📅 {DIAS_SEMANA_CURTO[dt_ag_obj.weekday()]} {dt_ag_obj.strftime('%d/%m')} • {esc(ag.get('hora_agendamento', ''))}"
-    else:
-        topo_tempo = f"{esc(ag.get('hora_agendamento', ''))}"
-
-    if concluida:
-        card_cls, title_cls, sub_cls = "cv-card-green", "cv-card-green-title", "cv-card-green-sub"
-    elif alerta_vermelho:
-        card_cls, title_cls, sub_cls = "cv-card-late", "cv-card-late-title", "cv-card-late-sub"
-    elif pre_agendada:
-        card_cls, title_cls, sub_cls = "cv-card-pre", "cv-card-title", "cv-card-sub"
-    elif eh_mais_proximo:
-        card_cls, title_cls, sub_cls = "cv-card-closest", "cv-card-title", "cv-card-sub"
-    elif eh_rastreamento:
-        card_cls, title_cls, sub_cls = "cv-card-booked-red", "cv-card-title", "cv-card-sub"
-    else:
-        card_cls, title_cls, sub_cls = "cv-card-booked", "cv-card-title", "cv-card-sub"
-
-    veic_txt = (ag.get("veiculo") or "").strip()
-    placa_txt = (ag.get("placa") or "").strip()
-    titulo_veic_placa = f"{esc(veic_txt)} • {esc(placa_txt)}" if placa_txt else esc(veic_txt or "Veículo a confirmar")
-
-    partes_info = []
-    if nome_cli:
-        partes_info.append(f"👤 {esc(nome_cli)}")
-    if tipo_serv_ag:
-        partes_info.append(f"🔧 {esc(tipo_serv_ag)}")
-    if ag.get("cliente_whatsapp"):
-        partes_info.append(f"📞 {esc(ag.get('cliente_whatsapp'))}")
-    linha_info = " • ".join(partes_info)
-
-    end_html = f'<div class="{sub_cls}">📍 {esc(endereco_cli)}</div>' if endereco_cli else ""
-    obs_html = f'<div class="{sub_cls}">📝 <strong>Obs.:</strong> {esc(obs_txt)}</div>' if obs_txt else ""
-    links_row_html = f'<div class="cv-card-links-row">{wa_html}{maps_html}</div>' if (wa_html or maps_html) else ""
-
-    render_html(
-        f"""
-        <div class="{card_cls}">
-            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-                <span style="font-size:1.0rem;font-weight:800;">{topo_tempo}</span>
-                {status_badge}
-                {emp_badge_html}
-                {origem_badge}
-                {dist_badge_html}
-            </div>
-            <div class="{title_cls}">{titulo_veic_placa}</div>
-            <div class="{sub_cls}">{linha_info}</div>
-            {end_html}
-            {obs_html}
-            {links_row_html}
-        </div>
-        """
-    )
-
-    if not concluida:
-        if pre_agendada:
-            conf_id_pre = f"conf_pre_{card_uid}"
-            render_html('<span class="marker-green marker-hidden"></span>')
-            if st.button("✅ Confirmar Contrato e Agendar", key=f"{card_uid}_conf_pre", use_container_width=True):
-                st.session_state.confirmacao_pendente = conf_id_pre
-                st.rerun()
-
-            if render_caixa_confirmacao(
-                conf_id_pre,
-                "⚠️ Confirmar contrato e efetivar este agendamento?",
-                f"{nome_cli or 'Cliente'} • {veic_txt} em {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}.",
-                rotulo_sim="✅ Sim, confirmar",
-                cor_sim="green",
-            ):
-                try:
-                    ag_conf = {**ag, "status": "Agendada"}
-                    ev_id_conf, err_g = gcal_atualizar_evento(
-                        ag.get("google_event_id"),
-                        ag_conf,
-                        mapa_empresas=mapa_empresas,
-                        concluida=False,
-                    )
-                    upd_conf = {"status": "Agendada"}
-                    if ev_id_conf:
-                        upd_conf["google_event_id"] = ev_id_conf
-                    supabase.table("agendamentos").update(upd_conf).eq("id", ag["id"]).execute()
-                    limpar_cache_agendamentos()
-                    st.session_state.aviso_sucesso = (
-                        f"Contrato confirmado! Instalação de {nome_cli or 'cliente'} confirmada para "
-                        f"{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')} com alarmes no Google Agenda."
-                    )
-                    msg_conf_wa = (
-                        f"{saudacao} Contrato confirmado com sucesso! Sua instalação do veículo {veic_txt}"
-                        f"{f' (Placa {placa_txt})' if placa_txt else ''} está confirmada para o dia "
-                        f"{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
-                    )
-                    st.session_state.aviso_wa_acao = {
-                        "tipo": "reagendamento",
-                        "titulo": f"✅ Instalação confirmada para {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}",
-                        "subtitulo": f"{nome_cli or 'Cliente'} • {veic_txt} — toque abaixo para enviar a confirmação no WhatsApp:",
-                        "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_conf_wa),
-                        "rotulo": "💬 Enviar Confirmação no WhatsApp",
-                    }
-                    if err_g:
-                        st.session_state.aviso_alerta = f"Confirmado no app, mas aviso no Google Agenda: {err_g}"
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao confirmar contrato: {e}")
-
-        elif sem_fin:
-            conf_id_rap = f"conc_rap_{card_uid}"
-            bc1, bc2 = st.columns(2)
-            with bc1:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                render_html('<span class="marker-green marker-hidden"></span>')
-                if st.button("✔ Finalizar (Sem Foto)", key=f"{card_uid}_conc_rap", use_container_width=True):
-                    st.session_state.os_card_aberto_id = None
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.confirmacao_pendente = conf_id_rap
-                    st.rerun()
-            with bc2:
-                if st.button(
-                    "▲ Fechar OS" if os_aberta_neste_card else "📷 Finalizar com Foto",
-                    key=f"{card_uid}_iniciar",
-                    type="secondary" if os_aberta_neste_card else "primary",
-                    use_container_width=True,
-                ):
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.confirmacao_pendente = None
-                    st.session_state.os_card_aberto_id = None if os_aberta_neste_card else card_uid
-                    st.rerun()
-
-            if render_caixa_confirmacao(
-                conf_id_rap,
-                "⚠️ Deseja realmente finalizar esta OS?",
-                f"{emp_nome} • {tipo_serv_ag or 'Rastreamento'} • {veic_txt} ({placa_txt or '-'}) — confirme apenas se o serviço já foi realizado.",
-                rotulo_sim="✅ Sim, finalizar",
-                cor_sim="green",
-            ):
-                try:
-                    supabase.table("vistorias").insert(
-                        {
-                            "agendamento_id": ag["id"],
-                            "empresa_id": None,
-                            "empresa_nome": emp_nome,
-                            "cliente_nome": nome_cli,
-                            "endereco": endereco_cli,
-                            "veiculo": ag.get("veiculo") or "",
-                            "placa": (ag.get("placa") or "").upper(),
-                            "data_vistoria": ag.get("data_agendamento", hoje_br().isoformat()),
-                            "valor": 0.0,
-                            "tipo_vistoria": tipo_serv_ag or "Instalação",
-                            "foto_base64": None,
-                            "status_pagamento": "Sem Cobrança",
-                            "data_recebimento": None,
-                        }
-                    ).execute()
-                    supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", ag["id"]).execute()
-                    if ag.get("google_event_id"):
-                        gcal_atualizar_evento(ag.get("google_event_id"), ag, mapa_empresas=mapa_empresas, concluida=True)
-                    limpar_cache_agendamentos()
-                    limpar_cache_vistorias()
-                    st.session_state.os_card_aberto_id = None
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.aviso_sucesso = f"Atendimento de {emp_nome} ({tipo_serv_ag or 'Rastreamento'}) finalizado!"
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao finalizar: {e}")
-        else:
-            if st.button(
-                "▲ Fechar Ordem de Serviço" if os_aberta_neste_card else "✅ Finalizar Serviço (Gerar OS) →",
-                key=f"{card_uid}_iniciar",
-                type="secondary" if os_aberta_neste_card else "primary",
-                use_container_width=True,
-            ):
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.confirmacao_pendente = None
-                st.session_state.os_card_aberto_id = None if os_aberta_neste_card else card_uid
-                st.rerun()
-
-        if os_aberta_neste_card:
-            render_formulario_os(mapa_empresas, nomes_empresas, chave_prefixo=f"inline_{card_uid}", ag=ag)
-
-        lbl_edit_btn = (
-            "▲ Fechar Editar / Reagendar"
-            if edit_aberto_neste_card
-            else ("🔄 Reagendar / Editar ▾" if alerta_vermelho else "⚙️ Editar / Reagendar ▾")
-        )
-        render_html('<span class="marker-drawer marker-hidden"></span>')
-        if st.button(lbl_edit_btn, key=f"{card_uid}_toggle_edit", use_container_width=True):
-            st.session_state.confirmacao_pendente = None
-            if edit_aberto_neste_card:
-                st.session_state.ag_edit_aberto_id = None
-            else:
-                st.session_state.os_card_aberto_id = None
-                st.session_state.ag_edit_aberto_id = card_uid
-                st.session_state.ag_edit_modo = "Reagendar" if alerta_vermelho else "Corrigir"
-            st.rerun()
-
-        if edit_aberto_neste_card:
-            render_painel_edicao_agendamento(ag, mapa_empresas, nomes_empresas, prefixo=prefixo)
-
-    render_html('<div class="cv-card-sep"></div>')
-
-
-# =========================================================
-# EDITOR DE OS (COM PERGUNTA DE SEGURANÇA AO EXCLUIR)
-# =========================================================
-def render_editor_os(vistoria: dict, mapa_empresas: dict, nomes_empresas: list, prefixo_key: str):
-    ver_edit = st.session_state.fin_edit_ver
-    emp_atual = vistoria.get("empresa_nome") or ""
-    opcoes_emp = sorted({e for e in (nomes_empresas + [emp_atual]) if e})
-    cat_emp = (mapa_empresas.get(emp_atual, {})).get("categoria_servico") or "Vistoria"
-    opcoes_serv = TIPOS_RASTREAMENTO_OPCOES if cat_emp == "Rastreamento" else TIPOS_VISTORIA_OPCOES
-
-    with st.form(f"edit_os_{prefixo_key}_{vistoria['id']}_{ver_edit}"):
-        st.markdown(f"**OS #{vistoria['id']} — {vistoria.get('veiculo', '')} ({vistoria.get('placa', '')})**")
-
-        if opcoes_emp:
-            e_emp = st.selectbox("Empresa", opcoes_emp, index=opcoes_emp.index(emp_atual) if emp_atual in opcoes_emp else 0)
-        else:
-            e_emp = st.text_input("Empresa", value=emp_atual)
-
-        c1, c2 = st.columns(2)
-        with c1:
-            e_cli = st.text_input("Cliente / Segurado", value=vistoria.get("cliente_nome") or "")
-        with c2:
-            e_veic = st.text_input("Veículo", value=vistoria.get("veiculo") or "")
-
-        e_end = st.text_input("Endereço do Cliente", value=vistoria.get("endereco") or "")
-
-        c3, c4 = st.columns(2)
-        with c3:
-            e_placa = st.text_input("Placa", value=vistoria.get("placa") or "")
-        with c4:
-            e_data = st.date_input("Data", value=parse_data(vistoria.get("data_vistoria")), format="DD/MM/YYYY")
-
-        c5, c6, c7 = st.columns(3)
-        with c5:
-            e_valor = st.number_input("Valor (R$)", min_value=0.0, value=float(vistoria.get("valor") or 0.0), step=1.0, format="%.2f")
-        with c6:
-            todas_op_serv = opcoes_serv + [o for o in (TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
-            serv_atual = extrair_servico_os(vistoria.get("tipo_vistoria"), cat_emp)
-            e_serv = st.selectbox("Tipo de Serviço", todas_op_serv, index=todas_op_serv.index(serv_atual) if serv_atual in todas_op_serv else 0)
-        with c7:
-            statuses = ["Pendente", "Recebido", "Sem Cobrança"]
-            s_atual = vistoria.get("status_pagamento") or "Pendente"
-            e_status = st.selectbox("Status", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0)
-
-        salvar_ed = st.form_submit_button("💾 Salvar Correção", type="primary", use_container_width=True)
-
-        if salvar_ed:
-            if not e_emp.strip() or not e_veic.strip() or not e_placa.strip():
-                st.warning("Preencha Empresa, Veículo e Placa.")
-            else:
-                nova_data_rec = vistoria.get("data_recebimento")
-                if e_status == "Recebido" and not nova_data_rec:
-                    nova_data_rec = hoje_br().isoformat()
-                elif e_status != "Recebido":
-                    nova_data_rec = None
-                try:
-                    supabase.table("vistorias").update(
-                        {
-                            "empresa_nome": e_emp.strip(),
-                            "cliente_nome": e_cli.strip(),
-                            "endereco": e_end.strip(),
-                            "veiculo": e_veic.strip(),
-                            "placa": e_placa.strip().upper(),
-                            "data_vistoria": e_data.isoformat(),
-                            "valor": 0.0 if e_status == "Sem Cobrança" else float(e_valor),
-                            "tipo_vistoria": e_serv,
-                            "status_pagamento": e_status,
-                            "data_recebimento": nova_data_rec,
-                        }
-                    ).eq("id", vistoria["id"]).execute()
-                    limpar_cache_vistorias()
-                    st.session_state.pdfs_prontos.pop(vistoria["id"], None)
-                    st.session_state.fin_edit_ver += 1
-                    st.session_state.aviso_sucesso = f"OS #{vistoria['id']} atualizada com sucesso!"
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao atualizar OS: {e}")
-
-    conf_id_del_os = f"del_os_{prefixo_key}_{vistoria['id']}_{ver_edit}"
-    render_html('<span class="marker-red marker-hidden"></span>')
-    if st.button(f"🗑️ Excluir OS #{vistoria['id']}", key=f"btn_{conf_id_del_os}", use_container_width=True):
-        st.session_state.confirmacao_pendente = conf_id_del_os
-        st.rerun()
-
-    if render_caixa_confirmacao(
-        conf_id_del_os,
-        f"⚠️ Deseja realmente excluir a OS #{vistoria['id']}?",
-        f"{vistoria.get('veiculo', '')} ({vistoria.get('placa', '')}) — esta ação apaga a OS do Histórico e do Financeiro.",
-        rotulo_sim="🗑️ Sim, excluir OS",
-        cor_sim="red",
-    ):
-        try:
-            supabase.table("vistorias").delete().eq("id", vistoria["id"]).execute()
-            limpar_cache_vistorias()
-            st.session_state.pdfs_prontos.pop(vistoria["id"], None)
-            st.session_state.os_concl_aberto_id = None
-            st.session_state.pdf_card_aberto_id = None
-            st.session_state.fin_edit_ver += 1
-            st.session_state.aviso_sucesso = f"OS #{vistoria['id']} excluída com sucesso!"
-            st.rerun()
-        except Exception as e:
-            st.error(f"Erro ao excluir OS: {e}")
-
-
-# =========================================================
-# GERADORES DE PDF (COM CACHE)
+# GERADORES DE PDF (INDIVIDUAL, LOTE E PRESTADOR)
 # =========================================================
 def gerar_pdf_individual(vistoria: dict, foto_base64: str = None) -> bytes:
     pdf = FPDF()
@@ -4292,6 +3598,7 @@ def gerar_pdf_individual(vistoria: dict, foto_base64: str = None) -> bytes:
 
     campos = [
         ("Empresa Parceira", vistoria.get("empresa_nome", "-")),
+        ("Prestador", vistoria.get("prestador_nome") or PRESTADOR_PADRAO),
         ("Cliente / Segurado", vistoria.get("cliente_nome") or "-"),
         ("Endereço", vistoria.get("endereco") or "-"),
         ("Veículo", vistoria.get("veiculo", "-")),
@@ -4421,6 +3728,1381 @@ def gerar_pdf_lote(vistorias: list, titulo_periodo: str, empresa_filtro: str = "
     return gerar_pdf_lote_cached(json.dumps(vistorias, sort_keys=True, default=str), titulo_periodo, empresa_filtro)
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def gerar_pdf_prestador_cached(vistorias_json: str, prest_json: str, titulo_periodo: str) -> bytes:
+    vistorias = json.loads(vistorias_json)
+    prest = json.loads(prest_json)
+    nome_p = prest.get("nome") or PRESTADOR_PADRAO
+    eh_interno = nome_p.lower() == PRESTADOR_PADRAO.lower()
+
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+
+    pdf.set_fill_color(109, 27, 158)
+    pdf.rect(0, 0, 210, 28, "F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.set_xy(12, 7)
+    pdf.cell(0, 8, limpar_latin1("LAUDO DE PRODUÇÃO POR PRESTADOR"), ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_x(12)
+    pdf.cell(0, 6, limpar_latin1(f"Prestador: {nome_p}   |   Período: {titulo_periodo}"), ln=True)
+
+    pdf.set_text_color(31, 41, 55)
+    pdf.ln(12)
+
+    total_producao = sum(float(v.get("valor") or 0.0) for v in vistorias if v.get("status_pagamento") != "Sem Cobrança")
+    total_repasse = sum(calcular_repasse_os(float(v.get("valor") or 0.0), prest) for v in vistorias)
+
+    pdf.set_font("Helvetica", "B", 10)
+    if eh_interno:
+        resumo_linha = f"Total de OS: {len(vistorias)}   |   Produção Total: {fmt_moeda(total_producao)}   |   Perfil: Equipe Interna (ADM)"
+    else:
+        regra_txt = (
+            f"{float(prest.get('valor_repasse') or 0):.1f}% por OS"
+            if "percent" in str(prest.get("tipo_repasse") or "").lower()
+            else f"{fmt_moeda(prest.get('valor_repasse') or 0)} fixo por OS"
+        )
+        resumo_linha = f"Total de OS: {len(vistorias)}   |   Produção: {fmt_moeda(total_producao)}   |   Repasse ({regra_txt}): {fmt_moeda(total_repasse)}"
+    pdf.cell(0, 7, limpar_latin1(resumo_linha), ln=True)
+    pdf.ln(4)
+
+    pdf.set_fill_color(243, 232, 255)
+    pdf.set_text_color(88, 20, 130)
+    pdf.set_font("Helvetica", "B", 8.5)
+    colunas = [
+        ("Data", 20),
+        ("Empresa", 38),
+        ("Veículo", 38),
+        ("Placa", 20),
+        ("Serviço", 30),
+        ("Valor OS", 22),
+        ("Repasse", 22),
+    ]
+    for nome_col, largura in colunas:
+        pdf.cell(largura, 8, limpar_latin1(nome_col), border=1, fill=True, align="C")
+    pdf.ln()
+
+    pdf.set_text_color(31, 41, 55)
+    pdf.set_font("Helvetica", "", 8)
+    for v in vistorias:
+        val_os = 0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0)
+        rep_os = calcular_repasse_os(val_os, prest)
+        pdf.cell(20, 7, limpar_latin1(fmt_data_br(v.get("data_vistoria"))), border=1, align="C")
+        pdf.cell(38, 7, limpar_latin1(str(v.get("empresa_nome", ""))[:20]), border=1)
+        pdf.cell(38, 7, limpar_latin1(str(v.get("veiculo", ""))[:20]), border=1)
+        pdf.cell(20, 7, limpar_latin1(str(v.get("placa", "")).upper()[:10]), border=1, align="C")
+        pdf.cell(30, 7, limpar_latin1(str(v.get("tipo_vistoria", ""))[:17]), border=1, align="C")
+        pdf.cell(22, 7, limpar_latin1("-" if val_os == 0 else fmt_moeda(val_os)), border=1, align="R")
+        pdf.cell(22, 7, limpar_latin1("-" if eh_interno else fmt_moeda(rep_os)), border=1, align="R")
+        pdf.ln()
+
+    pdf.ln(5)
+    pdf.set_font("Helvetica", "B", 10)
+    if eh_interno:
+        pdf.cell(0, 7, limpar_latin1(f"Total Produzido ({nome_p}): {fmt_moeda(total_producao)}"), align="R")
+    else:
+        pdf.cell(0, 7, limpar_latin1(f"Total a Repassar ao Prestador ({nome_p}): {fmt_moeda(total_repasse)}"), align="R")
+
+    pdf.ln(8)
+    pdf.set_font("Helvetica", "I", 8)
+    pdf.set_text_color(107, 114, 128)
+    pdf.cell(0, 6, limpar_latin1(f"Emitido em {agora_br().strftime('%d/%m/%Y %H:%M')} - Controle de Vistorias"), align="C")
+    return bytes(pdf.output())
+
+
+def gerar_pdf_prestador(vistorias: list, prest_obj: dict, titulo_periodo: str) -> bytes:
+    return gerar_pdf_prestador_cached(
+        json.dumps(vistorias, sort_keys=True, default=str),
+        json.dumps(prest_obj or {"nome": PRESTADOR_PADRAO}, sort_keys=True, default=str),
+        titulo_periodo,
+    )
+
+
+# =========================================================
+# JANELAS FLUTUANTES (@st.dialog) — AGENDAMENTOS E OS
+# =========================================================
+@st.dialog("📅 Novo Agendamento")
+def modal_novo_agendamento(
+    data_default: date,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    todos_agendamentos: list,
+    feriados: list,
+    ponto_base: str,
+    nonce: int,
+):
+    st.caption("Seg a Sáb • 07:00 às 17:30 • blocos de 1h30")
+    if nomes_empresas:
+        empresa_sel = st.selectbox("Empresa", nomes_empresas, key=f"m_ag_emp_{nonce}")
+        emp_obj = mapa_empresas.get(empresa_sel, {})
+        cat_emp = emp_obj.get("categoria_servico") or "Vistoria"
+        opcoes_serv = parse_tipos_empresa(emp_obj.get("tipo_vistoria"), cat_emp)
+        if len(opcoes_serv) == 1:
+            opcoes_serv = opcoes_por_categoria(cat_emp)
+    else:
+        empresa_sel = st.text_input("Empresa", key=f"m_ag_emp_txt_{nonce}")
+        emp_obj = {}
+        cat_emp, opcoes_serv = "Vistoria", TIPOS_VISTORIA_OPCOES
+
+    rotulo_serv = "Tipo de Serviço" if cat_emp == "Rastreamento" else "Tipo de Vistoria"
+    c_serv, c_prest = st.columns(2)
+    with c_serv:
+        tipo_serv_sel = st.selectbox(rotulo_serv, opcoes_serv, key=f"m_ag_serv_{nonce}_{empresa_sel}_{cat_emp}")
+    with c_prest:
+        prest_sel = st.selectbox("👷 Prestador", nomes_prestadores, index=0, key=f"m_ag_prest_{nonce}")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        cliente_nome = st.text_input("Cliente", key=f"m_ag_cli_{nonce}")
+    with c2:
+        cliente_wa = st.text_input("WhatsApp", key=f"m_ag_wa_{nonce}")
+
+    endereco_cli = render_campo_endereco_com_busca(
+        chave_uid=f"novo_ag_{nonce}",
+        valor_inicial="",
+        rotulo="Endereço",
+        ponto_base=ponto_base,
+    )
+
+    v1, v2 = st.columns([2, 1])
+    with v1:
+        veiculo = st.text_input("Veículo", key=f"m_ag_veic_{nonce}")
+    with v2:
+        placa = st.text_input("Placa", key=f"m_ag_placa_{nonce}")
+
+    d1, d2 = st.columns(2)
+    with d1:
+        data_ag = st.date_input("Data", value=data_default, format="DD/MM/YYYY", key=f"m_ag_data_{nonce}")
+    ocupados_data, disponiveis_data = obter_horarios_status(todos_agendamentos, data_ag.isoformat(), feriados=feriados)
+    with d2:
+        hora_sel_op = st.selectbox(
+            "Horário Disponível",
+            disponiveis_data + ["Outro horário..."],
+            key=f"m_ag_hsel_{nonce}_{data_ag.isoformat()}",
+        )
+
+    if hora_sel_op == "Outro horário...":
+        hora_escolhida_fmt = st.time_input(
+            "Informe o horário",
+            value=time(8, 30),
+            key=f"m_ag_hcustom_{nonce}_{data_ag.isoformat()}",
+        ).strftime("%H:%M")
+    else:
+        hora_escolhida_fmt = hora_sel_op
+
+    # Valor padrão editável (R$ 50 Instalação, R$ 30 Manutenção/Retirada ou valor padrão da empresa)
+    val_key = f"m_ag_val_{nonce}"
+    combo_key = f"m_ag_val_combo_{nonce}"
+    combo_atual = f"{empresa_sel}|{tipo_serv_sel}"
+    if st.session_state.get(combo_key) != combo_atual:
+        st.session_state[val_key] = float(valor_padrao_servico(emp_obj, cat_emp, tipo_serv_sel))
+        st.session_state[combo_key] = combo_atual
+
+    valor_prev = st.number_input(
+        "💰 Valor (R$)",
+        min_value=0.0,
+        step=1.0,
+        format="%.2f",
+        key=val_key,
+    )
+
+    obs_novo = st.text_area("📝 Observação", height=72, key=f"m_ag_obs_{nonce}")
+
+    bloq_fer_n, fer_n = feriado_bloqueia_data(data_ag, feriados)
+    if data_ag.weekday() == 6:
+        st.error("⛔ Domingos bloqueados: atendimentos de segunda a sábado, 07:00 às 17:30.")
+    elif bloq_fer_n:
+        st.error(f"🚫 Feriado sem atendimento: {fer_n.get('descricao', 'Feriado')}.")
+    else:
+        if fer_n:
+            st.info(f"✅ Feriado com atendimento liberado: {fer_n.get('descricao', 'Feriado')}.")
+        if disponiveis_data:
+            st.caption(f"🟢 Livres em {data_ag.strftime('%d/%m')}: {', '.join(disponiveis_data)}")
+        else:
+            st.warning(f"Todos os horários padrão estão preenchidos em {data_ag.strftime('%d/%m')}.")
+
+    if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
+        st.error(f"⛔ O horário {hora_escolhida_fmt} conflita com outro atendimento (faixa de 1h30)!")
+
+    render_html('<span class="marker-hero-cta marker-hidden"></span>')
+    if st.button("📅 Salvar na Agenda", key=f"m_ag_save_{nonce}", use_container_width=True):
+        if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
+            st.warning("Preencha Empresa, Cliente, Veículo e Placa.")
+            return
+        valido_h, msg_h = validar_horario_atendimento(data_ag, hora_escolhida_fmt, feriados=feriados)
+        if not valido_h:
+            st.error(msg_h)
+            return
+        conflito = verificar_conflito_horario(data_ag.isoformat(), hora_escolhida_fmt)
+        if conflito:
+            st.error(
+                f"⛔ Conflito de horário (faixa de 1h30) em {data_ag.strftime('%d/%m/%Y')} às "
+                f"{conflito.get('hora_agendamento', '')} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
+            )
+            return
+
+        payload_novo = {
+            "empresa_id": None,
+            "empresa_nome": empresa_sel.strip(),
+            "tipo_servico": tipo_serv_sel,
+            "prestador_nome": prest_sel,
+            "valor_previsto": float(valor_prev),
+            "cliente_nome": cliente_nome.strip(),
+            "cliente_whatsapp": cliente_wa.strip(),
+            "endereco": endereco_cli,
+            "veiculo": veiculo.strip(),
+            "placa": placa.strip().upper(),
+            "data_agendamento": data_ag.isoformat(),
+            "hora_agendamento": hora_escolhida_fmt,
+            "observacao": obs_novo.strip(),
+            "status": "Agendada",
+            "origem": "App",
+        }
+        try:
+            ev_id_novo, err_g = gcal_criar_evento(payload_novo, mapa_empresas=mapa_empresas)
+            payload_novo["google_event_id"] = ev_id_novo
+            supabase.table("agendamentos").insert(payload_novo).execute()
+            limpar_cache_agendamentos()
+            st.session_state.form_ag_ver += 1
+            st.session_state.cal_filtro_emp = None
+            st.session_state.cal_data_selecionada = data_ag
+            st.session_state.cal_mes = data_ag.month
+            st.session_state.cal_ano = data_ag.year
+            hoje = hoje_br()
+            amanha = hoje + timedelta(days=1)
+            if data_ag == hoje:
+                st.session_state.agenda_filtro = "Hoje"
+            elif data_ag == amanha:
+                st.session_state.agenda_filtro = "Amanhã"
+            else:
+                st.session_state.agenda_filtro = "Calendário"
+            st.session_state.aviso_sucesso = (
+                f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt} "
+                f"({prest_sel}) com alarmes no Google Agenda!"
+            )
+            if err_g:
+                st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
+            st.rerun()
+        except Exception as e:
+            st.error(f"Erro ao salvar agendamento: {e}")
+
+
+@st.dialog("✅ Finalizar Ordem de Serviço")
+def modal_finalizar_os(
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    ponto_base: str,
+    nonce: int,
+    ag: dict = None,
+):
+    hoje = hoje_br()
+    mod_key = f"m_os_mod_{nonce}"
+    if mod_key not in st.session_state:
+        st.session_state[mod_key] = "Nova"
+
+    imp = None
+    if ag is not None:
+        emp_nome_ag = ag.get("empresa_nome", "")
+        emp_info_ag = mapa_empresas.get(emp_nome_ag, {})
+        cat_ag = emp_info_ag.get("categoria_servico") or (
+            "Rastreamento" if "ad rastreamento" in emp_nome_ag.lower() else "Vistoria"
+        )
+        tipos_ag = parse_tipos_empresa(emp_info_ag.get("tipo_vistoria"), cat_ag)
+        tipo_ag_val = ag.get("tipo_servico") or tipos_ag[0]
+        val_ag = float(ag.get("valor_previsto") or 0.0)
+        if val_ag <= 0:
+            val_ag = valor_padrao_servico(emp_info_ag, cat_ag, tipo_ag_val)
+        imp = {
+            "agendamento_id": ag["id"],
+            "empresa_nome": emp_nome_ag,
+            "prestador_nome": (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip(),
+            "cliente_nome": ag.get("cliente_nome", ""),
+            "endereco": ag.get("endereco", ""),
+            "veiculo": ag.get("veiculo", ""),
+            "placa": ag.get("placa", ""),
+            "data_vistoria": ag.get("data_agendamento", hoje.isoformat()),
+            "valor_padrao": val_ag,
+            "tipo_padrao": tipo_ag_val,
+        }
+
+    emp_padrao = imp["empresa_nome"] if imp else (nomes_empresas[0] if nomes_empresas else "")
+    if nomes_empresas:
+        idx_emp = nomes_empresas.index(emp_padrao) if emp_padrao in nomes_empresas else 0
+        empresa_sel = st.selectbox("Empresa", nomes_empresas, index=idx_emp, key=f"m_os_emp_{nonce}")
+        emp_atual_obj = mapa_empresas[empresa_sel]
+        categoria_emp = emp_atual_obj.get("categoria_servico") or (
+            "Rastreamento" if "ad rastreamento" in empresa_sel.lower() else "Vistoria"
+        )
+        opcoes_serv = opcoes_por_categoria(categoria_emp)
+        tipo_sugerido = parse_tipos_empresa(emp_atual_obj.get("tipo_vistoria"), categoria_emp)[0]
+        if imp and empresa_sel == imp.get("empresa_nome") and imp.get("tipo_padrao") in opcoes_serv:
+            tipo_sugerido = imp["tipo_padrao"]
+    else:
+        empresa_sel = st.text_input("Empresa", value=emp_padrao, key=f"m_os_emp_txt_{nonce}")
+        emp_atual_obj = {}
+        categoria_emp = "Vistoria"
+        opcoes_serv = TIPOS_VISTORIA_OPCOES
+        tipo_sugerido = imp.get("tipo_padrao", "Cautelar") if imp else "Cautelar"
+
+    rotulo_serv = "Tipo de Serviço" if categoria_emp == "Rastreamento" else "Tipo de Vistoria"
+    idx_tipo = opcoes_serv.index(tipo_sugerido) if tipo_sugerido in opcoes_serv else 0
+
+    prest_padrao = imp["prestador_nome"] if imp else PRESTADOR_PADRAO
+    opcoes_prest = list(nomes_prestadores)
+    if prest_padrao and prest_padrao not in opcoes_prest:
+        opcoes_prest.append(prest_padrao)
+    idx_prest = opcoes_prest.index(prest_padrao) if prest_padrao in opcoes_prest else 0
+
+    cs1, cs2 = st.columns(2)
+    with cs1:
+        servico_escolhido = st.selectbox(
+            rotulo_serv,
+            opcoes_serv,
+            index=idx_tipo,
+            key=f"m_os_serv_{nonce}_{empresa_sel}_{categoria_emp}",
+        )
+    with cs2:
+        prestador_sel = st.selectbox("👷 Prestador", opcoes_prest, index=idx_prest, key=f"m_os_prest_{nonce}")
+
+    cliente_val = st.text_input(
+        "Cliente / Segurado",
+        value=imp.get("cliente_nome", "") if imp else "",
+        key=f"m_os_cli_{nonce}",
+    )
+
+    endereco_val = render_campo_endereco_com_busca(
+        chave_uid=f"os_{nonce}",
+        valor_inicial=imp.get("endereco", "") if imp else "",
+        rotulo="Endereço",
+        ponto_base=ponto_base,
+    )
+
+    v1, v2 = st.columns([2, 1])
+    with v1:
+        veiculo_val = st.text_input("Veículo", value=imp.get("veiculo", "") if imp else "", key=f"m_os_veic_{nonce}")
+    with v2:
+        placa_val = st.text_input("Placa", value=imp.get("placa", "") if imp else "", key=f"m_os_placa_{nonce}")
+
+    val_key = f"m_os_val_{nonce}"
+    combo_key = f"m_os_val_combo_{nonce}"
+    combo_atual = f"{empresa_sel}|{servico_escolhido}"
+    if st.session_state.get(combo_key) != combo_atual:
+        if imp and empresa_sel == imp.get("empresa_nome") and servico_escolhido == imp.get("tipo_padrao"):
+            sug_val = float(imp.get("valor_padrao") or 0.0)
+        else:
+            sug_val = valor_padrao_servico(emp_atual_obj, categoria_emp, servico_escolhido)
+        st.session_state[val_key] = float(sug_val)
+        st.session_state[combo_key] = combo_atual
+
+    data_ini = parse_data(imp["data_vistoria"]) if (imp and imp.get("data_vistoria")) else hoje
+    c1, c2 = st.columns(2)
+    with c1:
+        data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
+    with c2:
+        valor_val = st.number_input("💰 Valor (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+
+    if float(valor_val) == 0.0:
+        st.caption("Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro).")
+
+    if categoria_emp == "Vistoria":
+        st.markdown("**Modalidade**")
+        mod_atual = st.session_state[mod_key]
+        tv1, tv2 = st.columns(2)
+        with tv1:
+            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+            st.button(
+                "Nova",
+                key=f"m_os_mod_nova_{nonce}",
+                type="primary" if mod_atual == "Nova" else "secondary",
+                on_click=_cb_set_state,
+                args=(mod_key, "Nova"),
+                use_container_width=True,
+            )
+        with tv2:
+            st.button(
+                "Renovação",
+                key=f"m_os_mod_renov_{nonce}",
+                type="primary" if mod_atual == "Renovação" else "secondary",
+                on_click=_cb_set_state,
+                args=(mod_key, "Renovação"),
+                use_container_width=True,
+            )
+
+    st.markdown("**Foto do Veículo**")
+    modo_foto = st.radio(
+        "Origem da foto",
+        ["Galeria / Arquivo", "Câmera"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key=f"m_os_mfoto_{nonce}",
+    )
+    foto_arquivo = (
+        st.file_uploader(
+            "Anexar foto do veículo",
+            type=["jpg", "jpeg", "png", "webp"],
+            label_visibility="collapsed",
+            key=f"m_os_up_{nonce}",
+        )
+        if modo_foto == "Galeria / Arquivo"
+        else st.camera_input("Capturar foto do veículo", key=f"m_os_cam_{nonce}")
+    )
+
+    if foto_arquivo is not None:
+        p1, p2 = st.columns([1, 2])
+        with p1:
+            st.image(foto_arquivo, width=120)
+        with p2:
+            render_html('<span class="cv-badge-purple">✔ 1 foto anexada</span>')
+
+    conf_id_os = f"m_fin_os_{nonce}"
+    render_html('<span class="marker-hero-cta marker-hidden"></span>')
+    if st.button("✅ Finalizar OS", key=f"m_os_btn_fin_{nonce}", use_container_width=True):
+        if not empresa_sel.strip() or not veiculo_val.strip() or not placa_val.strip():
+            st.warning("Preencha Empresa, Veículo e Placa antes de finalizar.")
+        else:
+            st.session_state.confirmacao_pendente = conf_id_os
+
+    detalhe_conf = f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • {fmt_moeda(valor_val)}"
+    if render_caixa_confirmacao(
+        conf_id_os,
+        "⚠️ Deseja realmente finalizar esta OS?",
+        f"{detalhe_conf} — só confirme se o serviço já foi realizado.",
+        rotulo_sim="✅ Sim, finalizar OS",
+        cor_sim="green",
+    ):
+        foto_b64 = None
+        if foto_arquivo is not None:
+            try:
+                if hasattr(foto_arquivo, "seek"):
+                    foto_arquivo.seek(0)
+                foto_b64 = comprimir_imagem_para_base64(foto_arquivo)
+            except Exception as e:
+                st.error(f"Erro ao processar foto: {e}")
+                return
+
+        mod_escolhida = st.session_state.get(mod_key, "Nova")
+        tipo_final = f"{servico_escolhido} ({mod_escolhida})" if categoria_emp == "Vistoria" else servico_escolhido
+        status_final = "Sem Cobrança" if float(valor_val) <= 0.0 else "Pendente"
+
+        payload = {
+            "agendamento_id": imp["agendamento_id"] if imp else None,
+            "empresa_id": None,
+            "empresa_nome": empresa_sel.strip(),
+            "prestador_nome": prestador_sel,
+            "cliente_nome": cliente_val.strip(),
+            "endereco": endereco_val,
+            "veiculo": veiculo_val.strip(),
+            "placa": placa_val.strip().upper(),
+            "data_vistoria": data_val.isoformat(),
+            "valor": float(valor_val),
+            "tipo_vistoria": tipo_final,
+            "foto_base64": foto_b64,
+            "status_pagamento": status_final,
+            "data_recebimento": None,
+        }
+        try:
+            supabase.table("vistorias").insert(payload).execute()
+            if imp and imp.get("agendamento_id"):
+                supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", imp["agendamento_id"]).execute()
+                if ag and ag.get("google_event_id"):
+                    gcal_atualizar_evento(ag.get("google_event_id"), ag, mapa_empresas=mapa_empresas, concluida=True)
+                limpar_cache_agendamentos()
+            limpar_cache_vistorias()
+            st.session_state.form_os_ver += 1
+            st.session_state.aviso_sucesso = (
+                f"OS finalizada ({prestador_sel}) — salva sem cobrança no Histórico!"
+                if status_final == "Sem Cobrança"
+                else f"OS finalizada ({prestador_sel} • {fmt_moeda(valor_val)}) e enviada para o Financeiro!"
+            )
+            st.rerun()
+        except Exception as e:
+            st.error(f"Erro ao finalizar Ordem de Serviço: {e}")
+
+
+@st.dialog("⚙️ Editar / Reagendar Atendimento")
+def modal_editar_agendamento(
+    ag: dict,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    feriados: list,
+    ponto_base: str,
+    modo_inicial: str,
+    nonce: int,
+):
+    modo_key = f"m_edit_modo_{nonce}"
+    if modo_key not in st.session_state:
+        st.session_state[modo_key] = modo_inicial if modo_inicial in ("Corrigir", "Reagendar", "Frustrada") else "Corrigir"
+    modo_atual = st.session_state[modo_key]
+
+    emp_nome = ag.get("empresa_nome", "")
+    emp_info_ag = mapa_empresas.get(emp_nome, {})
+    cat_emp_ag = emp_info_ag.get("categoria_servico") or (
+        "Rastreamento" if "ad rastreamento" in emp_nome.lower() else "Vistoria"
+    )
+    endereco_cli = (ag.get("endereco") or "").strip()
+    tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
+    obs_txt = (ag.get("observacao") or "").strip()
+    eh_pre_ag = ag.get("status") == "Pré-agendada"
+
+    def _trocar_modo(novo_m: str):
+        st.session_state[modo_key] = novo_m
+        st.session_state.confirmacao_pendente = None
+
+    m1, m2, m3 = st.columns(3)
+    for idx, (col, chave_m, rotulo_m) in enumerate(
+        [(m1, "Corrigir", "✏️ Corrigir"), (m2, "Reagendar", "🔄 Reagendar"), (m3, "Frustrada", "❌ Frustrada")]
+    ):
+        with col:
+            if idx == 0:
+                render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
+            st.button(
+                rotulo_m,
+                key=f"m_ed_tab_{chave_m}_{nonce}",
+                type="primary" if modo_atual == chave_m else "secondary",
+                on_click=_trocar_modo,
+                args=(chave_m,),
+                use_container_width=True,
+            )
+
+    if modo_atual == "Corrigir":
+        opcoes_ag_emp = sorted({e for e in (nomes_empresas + [emp_nome]) if e})
+        if opcoes_ag_emp:
+            idx_ae = opcoes_ag_emp.index(emp_nome) if emp_nome in opcoes_ag_emp else 0
+            ea_emp = st.selectbox("Empresa", opcoes_ag_emp, index=idx_ae, key=f"m_ea_emp_{nonce}")
+        else:
+            ea_emp = st.text_input("Empresa", value=emp_nome, key=f"m_ea_emp_t_{nonce}")
+
+        ea_emp_obj = mapa_empresas.get(ea_emp, {})
+        ea_cat = ea_emp_obj.get("categoria_servico") or (
+            "Rastreamento" if "ad rastreamento" in str(ea_emp).lower() else "Vistoria"
+        )
+        ea_opcoes_serv = opcoes_por_categoria(ea_cat)
+        rotulo_serv = "Tipo de Serviço" if ea_cat == "Rastreamento" else "Tipo de Vistoria"
+        idx_ts = ea_opcoes_serv.index(tipo_serv_ag) if tipo_serv_ag in ea_opcoes_serv else 0
+
+        prest_atual = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+        opcoes_prest = list(nomes_prestadores)
+        if prest_atual and prest_atual not in opcoes_prest:
+            opcoes_prest.append(prest_atual)
+        idx_pr = opcoes_prest.index(prest_atual) if prest_atual in opcoes_prest else 0
+
+        cs1, cs2 = st.columns(2)
+        with cs1:
+            ea_serv = st.selectbox(rotulo_serv, ea_opcoes_serv, index=idx_ts, key=f"m_ea_serv_{nonce}_{ea_cat}")
+        with cs2:
+            ea_prest = st.selectbox("👷 Prestador", opcoes_prest, index=idx_pr, key=f"m_ea_prest_{nonce}")
+
+        ac1, ac2 = st.columns(2)
+        with ac1:
+            ea_cli = st.text_input("Cliente", value=ag.get("cliente_nome") or "", key=f"m_ea_cli_{nonce}")
+        with ac2:
+            ea_wa = st.text_input("WhatsApp", value=ag.get("cliente_whatsapp") or "", key=f"m_ea_wa_{nonce}")
+
+        ea_end = render_campo_endereco_com_busca(
+            chave_uid=f"ed_ag_{ag['id']}_{nonce}",
+            valor_inicial=endereco_cli,
+            rotulo="Endereço",
+            ponto_base=ponto_base,
+        )
+
+        av1, av2 = st.columns([2, 1])
+        with av1:
+            ea_veic = st.text_input("Veículo", value=ag.get("veiculo") or "", key=f"m_ea_veic_{nonce}")
+        with av2:
+            ea_placa = st.text_input("Placa", value=ag.get("placa") or "", key=f"m_ea_placa_{nonce}")
+
+        ad1, ad2, ad3 = st.columns([1.2, 1.0, 1.0])
+        with ad1:
+            ea_data = st.date_input("Data", value=parse_data(ag.get("data_agendamento")), format="DD/MM/YYYY", key=f"m_ea_data_{nonce}")
+        with ad2:
+            ea_hora = st.time_input("Horário", value=parse_hora(ag.get("hora_agendamento")), key=f"m_ea_hora_{nonce}")
+        with ad3:
+            val_ini = float(ag.get("valor_previsto") or 0.0)
+            if val_ini <= 0:
+                val_ini = valor_padrao_servico(ea_emp_obj, ea_cat, ea_serv)
+            ea_val = st.number_input("💰 Valor (R$)", min_value=0.0, value=val_ini, step=1.0, format="%.2f", key=f"m_ea_val_{nonce}")
+
+        ea_obs = st.text_area("📝 Observação", value=obs_txt, height=68, key=f"m_ea_obs_{nonce}")
+
+        conf_id_del_ag = f"m_del_ag_{ag['id']}_{nonce}"
+        b1, b2 = st.columns([2.2, 1.0])
+        with b1:
+            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+            if st.button("💾 Salvar Alterações", key=f"m_ea_save_{nonce}", type="primary", use_container_width=True):
+                hora_fmt = ea_hora.strftime("%H:%M")
+                valido_h, msg_h = validar_horario_atendimento(ea_data, hora_fmt, feriados=feriados)
+                if not valido_h:
+                    st.error(msg_h)
+                else:
+                    conflito = verificar_conflito_horario(ea_data.isoformat(), hora_fmt, ignorar_id=ag["id"])
+                    if conflito:
+                        st.error(
+                            f"⛔ Horário indisponível (faixa de 1h30)! Conflito em {ea_data.strftime('%d/%m/%Y')} às "
+                            f"{conflito.get('hora_agendamento', '')} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
+                        )
+                    else:
+                        mudou_data_hora = (
+                            str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
+                            or normalizar_hora(ag.get("hora_agendamento")) != hora_fmt
+                        )
+                        payload_upd = {
+                            "empresa_nome": ea_emp.strip(),
+                            "tipo_servico": ea_serv,
+                            "prestador_nome": ea_prest,
+                            "valor_previsto": float(ea_val),
+                            "cliente_nome": ea_cli.strip(),
+                            "cliente_whatsapp": ea_wa.strip(),
+                            "endereco": ea_end,
+                            "veiculo": ea_veic.strip(),
+                            "placa": ea_placa.strip().upper(),
+                            "data_agendamento": ea_data.isoformat(),
+                            "hora_agendamento": hora_fmt,
+                            "observacao": ea_obs.strip(),
+                        }
+                        try:
+                            err_g = None
+                            if (not eh_pre_ag) or ag.get("google_event_id"):
+                                novo_ev_id, err_g = gcal_atualizar_evento(
+                                    ag.get("google_event_id"),
+                                    payload_upd,
+                                    mapa_empresas=mapa_empresas,
+                                    concluida=False,
+                                )
+                                if novo_ev_id:
+                                    payload_upd["google_event_id"] = novo_ev_id
+                            supabase.table("agendamentos").update(payload_upd).eq("id", ag["id"]).execute()
+                            limpar_cache_agendamentos()
+                            st.session_state.confirmacao_pendente = None
+                            st.session_state.form_ag_ver += 1
+                            st.session_state.aviso_sucesso = (
+                                "Pré-agendamento atualizado!"
+                                if eh_pre_ag
+                                else "Agendamento atualizado e sincronizado com o Google Agenda!"
+                            )
+                            if mudou_data_hora:
+                                msg_alt = mensagem_reagendamento_whatsapp(
+                                    ea_cli.strip(),
+                                    ea_cat,
+                                    ea_serv,
+                                    ea_veic.strip(),
+                                    ea_placa.strip().upper(),
+                                    ea_data.isoformat(),
+                                    hora_fmt,
+                                )
+                                st.session_state.aviso_wa_acao = {
+                                    "tipo": "reagendamento",
+                                    "titulo": f"🔄 Horário alterado para {ea_data.strftime('%d/%m/%Y')} às {hora_fmt}",
+                                    "subtitulo": f"{ea_cli.strip() or 'Cliente'} • {ea_veic.strip()} — toque abaixo para avisar no WhatsApp:",
+                                    "url": link_whatsapp_com_fallback(ea_wa.strip(), msg_alt),
+                                    "rotulo": "💬 Avisar Reagendamento no WhatsApp",
+                                }
+                            if err_g:
+                                st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro ao salvar alterações: {e}")
+        with b2:
+            render_html('<span class="marker-red marker-hidden"></span>')
+            st.button(
+                "🗑️ Excluir",
+                key=f"m_ea_del_{nonce}",
+                on_click=_cb_set_state,
+                args=("confirmacao_pendente", conf_id_del_ag),
+                use_container_width=True,
+            )
+
+        if render_caixa_confirmacao(
+            conf_id_del_ag,
+            "⚠️ Deseja realmente excluir este agendamento?",
+            f"{ag.get('veiculo') or 'Veículo'} ({ag.get('placa') or '-'}) • {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')} será removido da agenda.",
+            rotulo_sim="🗑️ Sim, excluir",
+            cor_sim="red",
+        ):
+            msg_canc_del = mensagem_cancelamento_whatsapp(
+                ag.get("cliente_nome", ""),
+                cat_emp_ag,
+                tipo_serv_ag,
+                ag.get("veiculo", ""),
+                ag.get("placa", ""),
+                ag.get("data_agendamento", ""),
+                ag.get("hora_agendamento", ""),
+            )
+            gcal_excluir_evento(ag.get("google_event_id"))
+            supabase.table("agendamentos").delete().eq("id", ag["id"]).execute()
+            limpar_cache_agendamentos()
+            st.session_state.aviso_sucesso = "Agendamento excluído do app e do Google Agenda."
+            st.session_state.aviso_wa_acao = {
+                "tipo": "cancelamento",
+                "titulo": "❌ Agendamento cancelado / excluído",
+                "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para avisar no WhatsApp:",
+                "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_canc_del),
+                "rotulo": "💬 Avisar Cancelamento no WhatsApp",
+            }
+            st.rerun()
+
+    elif modo_atual == "Reagendar":
+        todos_ags_cache = carregar_agendamentos(apenas_agendadas=False)
+        st.caption(f"Agendamento atual: **{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}**")
+        data_base_r = hoje_br() + timedelta(days=1) if parse_data(ag.get("data_agendamento")) <= hoje_br() else parse_data(ag.get("data_agendamento"))
+        data_padrao_reag = proximo_dia_util_atendimento(data_base_r, feriados=feriados)
+
+        rc1, rc2 = st.columns(2)
+        with rc1:
+            nova_data_r = st.date_input("Nova Data", value=data_padrao_reag, format="DD/MM/YYYY", key=f"m_reag_data_{nonce}")
+        _, disp_reag = obter_horarios_status(todos_ags_cache, nova_data_r.isoformat(), ignorar_id=ag["id"], feriados=feriados)
+        with rc2:
+            hora_r_sel = st.selectbox(
+                "Novo Horário Disponível",
+                disp_reag + ["Outro horário..."],
+                key=f"m_reag_hsel_{nonce}_{nova_data_r.isoformat()}",
+            )
+
+        if hora_r_sel == "Outro horário...":
+            nova_hora_fmt = st.time_input(
+                "Informe o novo horário",
+                value=parse_hora(ag.get("hora_agendamento")),
+                key=f"m_reag_hcust_{nonce}_{nova_data_r.isoformat()}",
+            ).strftime("%H:%M")
+        else:
+            nova_hora_fmt = hora_r_sel
+
+        bloq_fer_r, fer_r = feriado_bloqueia_data(nova_data_r, feriados)
+        if nova_data_r.weekday() == 6:
+            st.error("⛔ Domingos bloqueados: escolha uma data de segunda a sábado.")
+        elif bloq_fer_r:
+            st.error(f"🚫 Feriado sem atendimento: {fer_r.get('descricao', 'Feriado')}.")
+        elif fer_r:
+            st.info(f"✅ Feriado com atendimento liberado: {fer_r.get('descricao', 'Feriado')}.")
+
+        motivo_reag = st.text_area("📝 Observação", height=72, key=f"m_reag_obs_{nonce}")
+
+        conf_id_reag = f"m_reag_ag_{ag['id']}_{nonce}"
+        if st.button("🔄 Reagendar Atendimento", key=f"m_reag_btn_{nonce}", type="primary", use_container_width=True):
+            valido_r, msg_r = validar_horario_atendimento(nova_data_r, nova_hora_fmt, feriados=feriados)
+            if not valido_r:
+                st.error(msg_r)
+            else:
+                conflito_r = verificar_conflito_horario(nova_data_r.isoformat(), nova_hora_fmt, ignorar_id=ag["id"])
+                if conflito_r:
+                    st.error(
+                        f"⛔ Horário indisponível (faixa de 1h30)! Conflito em {nova_data_r.strftime('%d/%m/%Y')} às "
+                        f"{conflito_r.get('hora_agendamento', '')} ({conflito_r.get('empresa_nome', '')} — {conflito_r.get('veiculo', '')})."
+                    )
+                else:
+                    st.session_state.confirmacao_pendente = conf_id_reag
+
+        if render_caixa_confirmacao(
+            conf_id_reag,
+            f"⚠️ Reagendar para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}?",
+            f"{ag.get('veiculo') or 'Veículo'} ({ag.get('placa') or '-'}) sairá de {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}.",
+            rotulo_sim="✅ Sim, reagendar",
+            cor_sim="purple",
+        ):
+            data_ant = fmt_data_br(ag.get("data_agendamento"))
+            hora_ant = ag.get("hora_agendamento", "")
+            obs_final = f"Reagendado de {data_ant} {hora_ant}: {motivo_reag.strip()}" if motivo_reag.strip() else f"Reagendado de {data_ant} {hora_ant}"
+            novo_status_r = "Pré-agendada" if eh_pre_ag else "Agendada"
+            ag_reag = {
+                **ag,
+                "data_agendamento": nova_data_r.isoformat(),
+                "hora_agendamento": nova_hora_fmt,
+                "status": novo_status_r,
+                "observacao": obs_final,
+            }
+            try:
+                err_g = None
+                upd_reag = {
+                    "data_agendamento": nova_data_r.isoformat(),
+                    "hora_agendamento": nova_hora_fmt,
+                    "status": novo_status_r,
+                    "observacao": obs_final,
+                }
+                if novo_status_r == "Agendada" or ag.get("google_event_id"):
+                    novo_ev_id, err_g = gcal_atualizar_evento(
+                        ag.get("google_event_id"),
+                        ag_reag,
+                        mapa_empresas=mapa_empresas,
+                        concluida=False,
+                    )
+                    if novo_ev_id:
+                        upd_reag["google_event_id"] = novo_ev_id
+                supabase.table("agendamentos").update(upd_reag).eq("id", ag["id"]).execute()
+                limpar_cache_agendamentos()
+                st.session_state.form_ag_ver += 1
+                st.session_state.cal_data_selecionada = nova_data_r
+                st.session_state.cal_mes = nova_data_r.month
+                st.session_state.cal_ano = nova_data_r.year
+                st.session_state.aviso_sucesso = f"Atendimento reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}!"
+                msg_reag_wa = mensagem_reagendamento_whatsapp(
+                    ag.get("cliente_nome", ""),
+                    cat_emp_ag,
+                    tipo_serv_ag,
+                    ag.get("veiculo", ""),
+                    ag.get("placa", ""),
+                    nova_data_r.isoformat(),
+                    nova_hora_fmt,
+                )
+                st.session_state.aviso_wa_acao = {
+                    "tipo": "reagendamento",
+                    "titulo": f"🔄 Reagendado para {nova_data_r.strftime('%d/%m/%Y')} às {nova_hora_fmt}",
+                    "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para avisar no WhatsApp:",
+                    "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_reag_wa),
+                    "rotulo": "💬 Avisar Reagendamento no WhatsApp",
+                }
+                if err_g:
+                    st.session_state.aviso_alerta = f"Reagendado no app, mas aviso no Google Agenda: {err_g}"
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao reagendar: {e}")
+
+    else:
+        st.caption("Marca o atendimento em vermelho e libera o horário na agenda.")
+        motivo_frust = st.text_area("📝 Observação", value=obs_txt, height=72, key=f"m_frust_obs_{nonce}")
+        conf_id_frust = f"m_frust_ag_{ag['id']}_{nonce}"
+        render_html('<span class="marker-red marker-hidden"></span>')
+        st.button(
+            "❌ Marcar como Frustrada",
+            key=f"m_frust_btn_{nonce}",
+            on_click=_cb_set_state,
+            args=("confirmacao_pendente", conf_id_frust),
+            use_container_width=True,
+        )
+
+        if render_caixa_confirmacao(
+            conf_id_frust,
+            "⚠️ Marcar este atendimento como Frustrada?",
+            "O horário será liberado na agenda e removido do Google Agenda.",
+            rotulo_sim="❌ Sim, marcar frustrada",
+            cor_sim="red",
+        ):
+            obs_f = motivo_frust.strip() or "Atendimento frustrado — aguardando reagendamento"
+            try:
+                gcal_excluir_evento(ag.get("google_event_id"))
+                supabase.table("agendamentos").update(
+                    {"status": "Frustrada", "observacao": obs_f, "google_event_id": None}
+                ).eq("id", ag["id"]).execute()
+                limpar_cache_agendamentos()
+                st.session_state.form_ag_ver += 1
+                st.session_state.aviso_sucesso = "Atendimento marcado como Frustrada e horário liberado."
+                msg_frust_wa = mensagem_cancelamento_whatsapp(
+                    ag.get("cliente_nome", ""),
+                    cat_emp_ag,
+                    tipo_serv_ag,
+                    ag.get("veiculo", ""),
+                    ag.get("placa", ""),
+                    ag.get("data_agendamento", ""),
+                    ag.get("hora_agendamento", ""),
+                )
+                st.session_state.aviso_wa_acao = {
+                    "tipo": "cancelamento",
+                    "titulo": "❌ Atendimento marcado como Cancelado / Frustrado",
+                    "subtitulo": f"{ag.get('cliente_nome') or 'Cliente'} • {ag.get('veiculo') or ''} — toque abaixo para avisar no WhatsApp:",
+                    "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_frust_wa),
+                    "rotulo": "💬 Avisar Cancelamento no WhatsApp",
+                }
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao marcar como frustrada: {e}")
+
+
+def _cb_gerar_pdf_ind(os_item: dict):
+    st.session_state.pdfs_prontos[os_item["id"]] = gerar_pdf_individual(os_item, carregar_foto_os(os_item["id"]))
+
+
+@st.dialog("📋 Detalhes e Edição da OS")
+def modal_detalhes_os(
+    vistoria: dict,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    ponto_base: str,
+    nonce: int,
+):
+    os_id = vistoria["id"]
+    st.markdown(f"**OS #{os_id} — {vistoria.get('veiculo', '')} ({vistoria.get('placa', '')})**")
+
+    chave_foto = f"os_foto_{os_id}"
+    p_col1, p_col2 = st.columns(2)
+    with p_col1:
+        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+        if chave_foto in st.session_state.fotos_abertas:
+            foto_b64 = carregar_foto_os(os_id)
+            if foto_b64:
+                st.image(base64_para_bytes(foto_b64), width=200)
+            else:
+                st.caption("Sem foto anexada.")
+        else:
+            st.button(
+                "📷 Ver foto",
+                key=f"m_ver_foto_{os_id}_{nonce}",
+                on_click=_cb_add_set,
+                args=("fotos_abertas", chave_foto),
+                use_container_width=True,
+            )
+    with p_col2:
+        if PDF_DISPONIVEL:
+            if os_id in st.session_state.pdfs_prontos:
+                st.download_button(
+                    "⬇️ Baixar PDF",
+                    data=st.session_state.pdfs_prontos[os_id],
+                    file_name=f"OS_{os_id}_{vistoria.get('placa', '')}.pdf",
+                    mime="application/pdf",
+                    key=f"m_dl_pdf_{os_id}_{nonce}",
+                    type="primary",
+                    use_container_width=True,
+                )
+            else:
+                st.button(
+                    "📄 Gerar PDF",
+                    key=f"m_gen_pdf_{os_id}_{nonce}",
+                    type="primary",
+                    on_click=_cb_gerar_pdf_ind,
+                    args=(vistoria,),
+                    use_container_width=True,
+                )
+
+    if vistoria.get("agendamento_id"):
+        conf_reabrir = f"m_reabrir_{os_id}_{nonce}"
+        render_html('<span class="marker-red marker-hidden"></span>')
+        st.button(
+            "↩️ Encerrou sem querer? Reabrir na Agenda",
+            key=f"m_btn_reabrir_{os_id}_{nonce}",
+            on_click=_cb_set_state,
+            args=("confirmacao_pendente", conf_reabrir),
+            use_container_width=True,
+        )
+        if render_caixa_confirmacao(
+            conf_reabrir,
+            f"⚠️ Reabrir OS #{os_id} na Agenda?",
+            "A OS concluída será desfeita e o atendimento voltará como 'Agendada'.",
+            rotulo_sim="↩️ Sim, reabrir na Agenda",
+            cor_sim="red",
+        ):
+            try:
+                ag_res = (
+                    supabase.table("agendamentos")
+                    .select("*")
+                    .eq("id", vistoria["agendamento_id"])
+                    .limit(1)
+                    .execute()
+                )
+                supabase.table("agendamentos").update({"status": "Agendada"}).eq("id", vistoria["agendamento_id"]).execute()
+                if ag_res.data and ag_res.data[0].get("google_event_id"):
+                    gcal_atualizar_evento(
+                        ag_res.data[0]["google_event_id"],
+                        ag_res.data[0],
+                        mapa_empresas=mapa_empresas,
+                        concluida=False,
+                    )
+                supabase.table("vistorias").delete().eq("id", os_id).execute()
+                limpar_cache_agendamentos()
+                limpar_cache_vistorias()
+                st.session_state.aviso_sucesso = f"OS #{os_id} desfeita! O atendimento voltou para a Agenda."
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao reabrir atendimento: {e}")
+
+    st.markdown("---")
+    emp_atual = vistoria.get("empresa_nome") or ""
+    opcoes_emp = sorted({e for e in (nomes_empresas + [emp_atual]) if e})
+    cat_emp = (mapa_empresas.get(emp_atual, {})).get("categoria_servico") or "Vistoria"
+    opcoes_serv = TIPOS_RASTREAMENTO_OPCOES if cat_emp == "Rastreamento" else TIPOS_VISTORIA_OPCOES
+
+    prest_atual = (vistoria.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    opcoes_prest = list(nomes_prestadores)
+    if prest_atual and prest_atual not in opcoes_prest:
+        opcoes_prest.append(prest_atual)
+
+    e_col1, e_col2 = st.columns(2)
+    with e_col1:
+        if opcoes_emp:
+            e_emp = st.selectbox("Empresa", opcoes_emp, index=opcoes_emp.index(emp_atual) if emp_atual in opcoes_emp else 0, key=f"m_edos_emp_{os_id}_{nonce}")
+        else:
+            e_emp = st.text_input("Empresa", value=emp_atual, key=f"m_edos_empt_{os_id}_{nonce}")
+    with e_col2:
+        e_prest = st.selectbox("👷 Prestador", opcoes_prest, index=opcoes_prest.index(prest_atual) if prest_atual in opcoes_prest else 0, key=f"m_edos_prest_{os_id}_{nonce}")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        e_cli = st.text_input("Cliente / Segurado", value=vistoria.get("cliente_nome") or "", key=f"m_edos_cli_{os_id}_{nonce}")
+    with c2:
+        e_veic = st.text_input("Veículo", value=vistoria.get("veiculo") or "", key=f"m_edos_veic_{os_id}_{nonce}")
+
+    e_end = render_campo_endereco_com_busca(
+        chave_uid=f"edos_{os_id}_{nonce}",
+        valor_inicial=vistoria.get("endereco") or "",
+        rotulo="Endereço",
+        ponto_base=ponto_base,
+    )
+
+    c3, c4 = st.columns(2)
+    with c3:
+        e_placa = st.text_input("Placa", value=vistoria.get("placa") or "", key=f"m_edos_placa_{os_id}_{nonce}")
+    with c4:
+        e_data = st.date_input("Data", value=parse_data(vistoria.get("data_vistoria")), format="DD/MM/YYYY", key=f"m_edos_data_{os_id}_{nonce}")
+
+    c5, c6, c7 = st.columns(3)
+    with c5:
+        e_valor = st.number_input("💰 Valor (R$)", min_value=0.0, value=float(vistoria.get("valor") or 0.0), step=1.0, format="%.2f", key=f"m_edos_val_{os_id}_{nonce}")
+    with c6:
+        todas_op_serv = opcoes_serv + [o for o in (TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
+        serv_atual = extrair_servico_os(vistoria.get("tipo_vistoria"), cat_emp)
+        e_serv = st.selectbox("Serviço", todas_op_serv, index=todas_op_serv.index(serv_atual) if serv_atual in todas_op_serv else 0, key=f"m_edos_serv_{os_id}_{nonce}")
+    with c7:
+        statuses = ["Pendente", "Recebido", "Sem Cobrança"]
+        s_atual = vistoria.get("status_pagamento") or "Pendente"
+        e_status = st.selectbox("Status", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0, key=f"m_edos_st_{os_id}_{nonce}")
+
+    conf_del_os = f"m_del_os_{os_id}_{nonce}"
+    b1, b2 = st.columns([2.2, 1.0])
+    with b1:
+        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+        if st.button("💾 Salvar Correção", key=f"m_edos_save_{os_id}_{nonce}", type="primary", use_container_width=True):
+            if not e_emp.strip() or not e_veic.strip() or not e_placa.strip():
+                st.warning("Preencha Empresa, Veículo e Placa.")
+            else:
+                nova_data_rec = vistoria.get("data_recebimento")
+                if e_status == "Recebido" and not nova_data_rec:
+                    nova_data_rec = hoje_br().isoformat()
+                elif e_status != "Recebido":
+                    nova_data_rec = None
+                try:
+                    supabase.table("vistorias").update(
+                        {
+                            "empresa_nome": e_emp.strip(),
+                            "prestador_nome": e_prest,
+                            "cliente_nome": e_cli.strip(),
+                            "endereco": e_end,
+                            "veiculo": e_veic.strip(),
+                            "placa": e_placa.strip().upper(),
+                            "data_vistoria": e_data.isoformat(),
+                            "valor": 0.0 if e_status == "Sem Cobrança" else float(e_valor),
+                            "tipo_vistoria": e_serv,
+                            "status_pagamento": e_status,
+                            "data_recebimento": nova_data_rec,
+                        }
+                    ).eq("id", os_id).execute()
+                    limpar_cache_vistorias()
+                    st.session_state.pdfs_prontos.pop(os_id, None)
+                    st.session_state.fin_edit_ver += 1
+                    st.session_state.aviso_sucesso = f"OS #{os_id} atualizada com sucesso!"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao atualizar OS: {e}")
+    with b2:
+        render_html('<span class="marker-red marker-hidden"></span>')
+        st.button(
+            "🗑️ Excluir",
+            key=f"m_edos_del_{os_id}_{nonce}",
+            on_click=_cb_set_state,
+            args=("confirmacao_pendente", conf_del_os),
+            use_container_width=True,
+        )
+
+    if render_caixa_confirmacao(
+        conf_del_os,
+        f"⚠️ Excluir OS #{os_id}?",
+        f"{vistoria.get('veiculo', '')} ({vistoria.get('placa', '')}) será apagada do Histórico e do Financeiro.",
+        rotulo_sim="🗑️ Sim, excluir OS",
+        cor_sim="red",
+    ):
+        try:
+            supabase.table("vistorias").delete().eq("id", os_id).execute()
+            limpar_cache_vistorias()
+            st.session_state.pdfs_prontos.pop(os_id, None)
+            st.session_state.fin_edit_ver += 1
+            st.session_state.aviso_sucesso = f"OS #{os_id} excluída com sucesso!"
+            st.rerun()
+        except Exception as e:
+            st.error(f"Erro ao excluir OS: {e}")
+
+
+# =========================================================
+# CARD DE AGENDAMENTO (BOTÃO PADRONIZADO + MODAIS FLUTUANTES)
+# =========================================================
+def render_card_agendamento(
+    ag: dict,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    feriados: list,
+    prefixo: str,
+    ponto_base: str = "",
+    dist_info: dict = None,
+    eh_mais_proximo: bool = False,
+    mostrar_data: bool = False,
+):
+    emp_nome = ag.get("empresa_nome", "")
+    emp_info = mapa_empresas.get(emp_nome, {})
+    categoria_emp = emp_info.get("categoria_servico") or (
+        "Rastreamento" if "ad rastreamento" in emp_nome.lower() else "Vistoria"
+    )
+    eh_rastreamento = not eh_servico_vistoria(ag, mapa_empresas)
+    badge_cls = "cv-badge-red" if eh_rastreamento else "cv-badge-purple"
+    emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
+
+    status_ag = ag.get("status") or "Agendada"
+    concluida = status_ag == "Concluida"
+    frustrada = status_ag == "Frustrada"
+    pre_agendada = status_ag == "Pré-agendada"
+    atrasada = agendamento_esta_atrasado(ag)
+    alerta_vermelho = frustrada or atrasada
+
+    endereco_cli = (ag.get("endereco") or "").strip()
+    tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
+    prest_ag = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    val_prev_ag = float(ag.get("valor_previsto") or 0.0)
+    obs_txt = (ag.get("observacao") or "").strip()
+    reagendada = (not concluida) and (not frustrada) and ("reagendado de" in obs_txt.lower())
+
+    card_uid = f"{prefixo}_{ag['id']}"
+    nome_cli = (ag.get("cliente_nome") or "").strip()
+    saudacao = f"Olá {nome_cli}, tudo bem?" if nome_cli else "Olá, tudo bem?"
+    desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
+
+    if concluida and eh_servico_vistoria(ag, mapa_empresas):
+        msg_wa = mensagem_oferta_rastreador(nome_cli, ag.get("veiculo", ""), ag.get("placa", ""), ag.get("data_agendamento", ""))
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a>'
+    elif pre_agendada:
+        msg_wa = mensagem_pre_agendamento_whatsapp(
+            nome_cli,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+            ag.get("data_agendamento", ""),
+            ag.get("hora_agendamento", ""),
+            obs_txt,
+        )
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Pedir Docs / Contrato</a>'
+    elif frustrada:
+        msg_wa = mensagem_cancelamento_whatsapp(
+            nome_cli,
+            categoria_emp,
+            tipo_serv_ag,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+            ag.get("data_agendamento", ""),
+            ag.get("hora_agendamento", ""),
+        )
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">❌ Avisar Cancelamento</a>'
+    elif reagendada and not atrasada:
+        msg_wa = mensagem_reagendamento_whatsapp(
+            nome_cli,
+            categoria_emp,
+            tipo_serv_ag,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+            ag.get("data_agendamento", ""),
+            ag.get("hora_agendamento", ""),
+        )
+        wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">🔄 Avisar Reagendamento</a>'
+    else:
+        placa_msg = f" (Placa {ag.get('placa', '')})" if (ag.get("placa") or "").strip() else ""
+        if alerta_vermelho:
+            msg_wa = (
+                f"{saudacao} Sobre seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
+                f"{placa_msg}, gostaria de combinar um novo horário/data com você."
+            )
+        else:
+            msg_wa = (
+                f"{saudacao} Confirmando seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
+                f"{placa_msg} no dia {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
+            )
+        wa_url = link_whatsapp(ag.get("cliente_whatsapp", ""), msg_wa)
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
+
+    maps_url = link_rota_maps(endereco_cli)
+    maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Rota</a>' if (maps_url and not concluida) else ""
+
+    status_badge = ""
+    if concluida:
+        status_badge = '<span class="cv-badge-green">✅ Concluída</span>'
+    elif frustrada:
+        status_badge = '<span class="cv-badge-danger">❌ Frustrada</span>'
+    elif pre_agendada:
+        status_badge = '<span class="cv-badge-amber">⏳ Pré-agendado</span>'
+        if atrasada:
+            status_badge += ' <span class="cv-badge-danger">⚠️ Atrasada</span>'
+    elif atrasada:
+        status_badge = '<span class="cv-badge-danger">⚠️ Atrasada</span>'
+    elif reagendada:
+        status_badge = '<span class="cv-badge-amber">🔄 Reagendado</span>'
+
+    origem_badge = ""
+    if ag.get("origem") == "Site":
+        origem_badge = '<span class="cv-badge-site">🌐 Site</span>'
+    elif ag.get("origem") == "Google Agenda":
+        origem_badge = '<span class="cv-badge-amber">📆 Google</span>'
+
+    prest_badge = f'<span class="cv-badge-prest">👷 {esc(prest_ag)}</span>' if prest_ag else ""
+
+    dist_badge_html = ""
+    if dist_info and not concluida:
+        aprox = "~" if dist_info.get("estimada") else ""
+        pill_cls = "cv-dist-pill-closest" if eh_mais_proximo else "cv-dist-pill"
+        star_txt = "⭐ Mais próximo • " if eh_mais_proximo else ""
+        dist_badge_html = f'<span class="{pill_cls}">{star_txt}{aprox}{fmt_km(dist_info["km"])} • ~{fmt_tempo(dist_info["minutos"])}</span>'
+
+    if mostrar_data:
+        dt_ag_obj = parse_data(ag.get("data_agendamento"))
+        topo_tempo = f"📅 {DIAS_SEMANA_CURTO[dt_ag_obj.weekday()]} {dt_ag_obj.strftime('%d/%m')} • {esc(ag.get('hora_agendamento', ''))}"
+    else:
+        topo_tempo = f"{esc(ag.get('hora_agendamento', ''))}"
+
+    if concluida:
+        card_cls, title_cls, sub_cls = "cv-card-green", "cv-card-green-title", "cv-card-green-sub"
+    elif alerta_vermelho:
+        card_cls, title_cls, sub_cls = "cv-card-late", "cv-card-late-title", "cv-card-late-sub"
+    elif pre_agendada:
+        card_cls, title_cls, sub_cls = "cv-card-pre", "cv-card-title", "cv-card-sub"
+    elif eh_mais_proximo:
+        card_cls, title_cls, sub_cls = "cv-card-closest", "cv-card-title", "cv-card-sub"
+    elif eh_rastreamento:
+        card_cls, title_cls, sub_cls = "cv-card-booked-red", "cv-card-title", "cv-card-sub"
+    else:
+        card_cls, title_cls, sub_cls = "cv-card-booked", "cv-card-title", "cv-card-sub"
+
+    veic_txt = (ag.get("veiculo") or "").strip()
+    placa_txt = (ag.get("placa") or "").strip()
+    titulo_veic_placa = f"{esc(veic_txt)} • {esc(placa_txt)}" if placa_txt else esc(veic_txt or "Veículo a confirmar")
+
+    partes_info = []
+    if nome_cli:
+        partes_info.append(f"👤 {esc(nome_cli)}")
+    if tipo_serv_ag:
+        partes_info.append(f"🔧 {esc(tipo_serv_ag)}")
+    if val_prev_ag > 0:
+        partes_info.append(f"💰 {esc(fmt_moeda(val_prev_ag))}")
+    if ag.get("cliente_whatsapp"):
+        partes_info.append(f"📞 {esc(ag.get('cliente_whatsapp'))}")
+    linha_info = " • ".join(partes_info)
+
+    end_html = f'<div class="{sub_cls}">📍 {esc(endereco_cli)}</div>' if endereco_cli else ""
+    obs_html = f'<div class="{sub_cls}">📝 <strong>Obs.:</strong> {esc(obs_txt)}</div>' if obs_txt else ""
+    links_row_html = f'<div class="cv-card-links-row">{wa_html}{maps_html}</div>' if (wa_html or maps_html) else ""
+
+    render_html(
+        f"""
+        <div class="{card_cls}">
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                <span style="font-size:1.0rem;font-weight:800;">{topo_tempo}</span>
+                {status_badge}
+                {emp_badge_html}
+                {prest_badge}
+                {origem_badge}
+                {dist_badge_html}
+            </div>
+            <div class="{title_cls}">{titulo_veic_placa}</div>
+            <div class="{sub_cls}">{linha_info}</div>
+            {end_html}
+            {obs_html}
+            {links_row_html}
+        </div>
+        """
+    )
+
+    if not concluida:
+        if pre_agendada:
+            conf_id_pre = f"conf_pre_{card_uid}"
+            c_p1, c_p2 = st.columns([2.1, 1.1])
+            with c_p1:
+                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+                render_html('<span class="marker-green marker-hidden"></span>')
+                if st.button("✅ Confirmar Contrato", key=f"{card_uid}_conf_pre", use_container_width=True):
+                    st.session_state.confirmacao_pendente = conf_id_pre
+                    st.rerun()
+            with c_p2:
+                if st.button("⚙️ Editar", key=f"{card_uid}_edit_pre", use_container_width=True):
+                    modal_editar_agendamento(
+                        ag,
+                        mapa_empresas,
+                        nomes_empresas,
+                        nomes_prestadores,
+                        feriados,
+                        ponto_base,
+                        modo_inicial="Corrigir",
+                        nonce=proximo_nonce(),
+                    )
+
+            if render_caixa_confirmacao(
+                conf_id_pre,
+                "⚠️ Confirmar contrato e efetivar este agendamento?",
+                f"{nome_cli or 'Cliente'} • {veic_txt} em {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}.",
+                rotulo_sim="✅ Sim, confirmar",
+                cor_sim="green",
+            ):
+                try:
+                    ag_conf = {**ag, "status": "Agendada"}
+                    ev_id_conf, err_g = gcal_atualizar_evento(
+                        ag.get("google_event_id"),
+                        ag_conf,
+                        mapa_empresas=mapa_empresas,
+                        concluida=False,
+                    )
+                    upd_conf = {"status": "Agendada"}
+                    if ev_id_conf:
+                        upd_conf["google_event_id"] = ev_id_conf
+                    supabase.table("agendamentos").update(upd_conf).eq("id", ag["id"]).execute()
+                    limpar_cache_agendamentos()
+                    st.session_state.aviso_sucesso = (
+                        f"Contrato confirmado! Instalação de {nome_cli or 'cliente'} confirmada para "
+                        f"{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
+                    )
+                    msg_conf_wa = (
+                        f"{saudacao} Contrato confirmado com sucesso! Sua instalação do veículo {veic_txt}"
+                        f"{f' (Placa {placa_txt})' if placa_txt else ''} está confirmada para o dia "
+                        f"{fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}."
+                    )
+                    st.session_state.aviso_wa_acao = {
+                        "tipo": "reagendamento",
+                        "titulo": f"✅ Instalação confirmada para {fmt_data_br(ag.get('data_agendamento'))} às {ag.get('hora_agendamento', '')}",
+                        "subtitulo": f"{nome_cli or 'Cliente'} • {veic_txt} — toque abaixo para enviar no WhatsApp:",
+                        "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_conf_wa),
+                        "rotulo": "💬 Enviar Confirmação no WhatsApp",
+                    }
+                    if err_g:
+                        st.session_state.aviso_alerta = f"Confirmado no app, mas aviso no Google Agenda: {err_g}"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao confirmar contrato: {e}")
+        else:
+            b1, b2 = st.columns([2.0, 1.3])
+            with b1:
+                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+                if st.button("✅ Finalizar OS", key=f"{card_uid}_iniciar", type="primary", use_container_width=True):
+                    modal_finalizar_os(
+                        mapa_empresas,
+                        nomes_empresas,
+                        nomes_prestadores,
+                        ponto_base=ponto_base,
+                        nonce=proximo_nonce(),
+                        ag=ag,
+                    )
+            with b2:
+                lbl_ed = "🔄 Reagendar" if alerta_vermelho else "⚙️ Editar"
+                if st.button(lbl_ed, key=f"{card_uid}_edit", use_container_width=True):
+                    modal_editar_agendamento(
+                        ag,
+                        mapa_empresas,
+                        nomes_empresas,
+                        nomes_prestadores,
+                        feriados,
+                        ponto_base,
+                        modo_inicial="Reagendar" if alerta_vermelho else "Corrigir",
+                        nonce=proximo_nonce(),
+                    )
+
+    render_html('<div class="cv-card-sep"></div>')
+
+# ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====
 # =========================================================
 # BOTÃO BOLINHA CLARO / ESCURO E TELA 1: LOGIN
 # =========================================================
@@ -4503,7 +5185,6 @@ def _marcar_backup_baixado(chave_pacote: str):
 
 
 def render_alerta_armazenamento_90():
-    """Mostra aviso vermelho no topo do app quando o Supabase atingir 90% da capacidade."""
     uso = carregar_uso_armazenamento()
     if not uso:
         return
@@ -4536,9 +5217,6 @@ def render_alerta_armazenamento_90():
 
 
 def gerar_pacote_backup_vistorias(periodo_label: str, data_corte: date = None):
-    """Monta o PDF geral e um ZIP (PDF + pasta de fotos) apenas das OS do aplicativo de vistorias."""
-    import zipfile
-
     q_os = supabase.table("vistorias").select(COLUNAS_VISTORIA_LEVE)
     if data_corte is not None:
         q_os = q_os.lte("data_vistoria", data_corte.isoformat())
@@ -4757,7 +5435,506 @@ def render_painel_armazenamento():
 
 
 # =========================================================
-# TELA PERFIL (LIMPA E SEM DUPLICAÇÃO)
+# MODAIS FLUTUANTES: EMPRESAS, PRESTADORES E FINANCEIRO
+# =========================================================
+@st.dialog("🤝 Empresa Parceira")
+def modal_empresa(emp: dict, nonce: int):
+    editando = emp is not None
+    st.markdown(f"**{'Editar Empresa' if editando else 'Nova Empresa Parceira'}**")
+
+    cat_ini = (emp.get("categoria_servico") if editando else "Vistoria") or "Vistoria"
+    sem_fin_ini = bool(emp.get("sem_financeiro")) if editando else False
+
+    e_nome = st.text_input("Nome da Empresa", value=(emp.get("nome") or "") if editando else "", key=f"m_emp_nome_{nonce}")
+    e_cat = st.radio(
+        "Serviço que a empresa presta",
+        CATEGORIAS_EMPRESA,
+        index=CATEGORIAS_EMPRESA.index(cat_ini) if cat_ini in CATEGORIAS_EMPRESA else 0,
+        horizontal=True,
+        key=f"m_emp_cat_{nonce}",
+    )
+    e_opcoes = opcoes_por_categoria(e_cat)
+    default_tipos = (
+        parse_tipos_empresa(emp.get("tipo_vistoria"), e_cat)
+        if editando
+        else (TIPOS_RASTREAMENTO_OPCOES if e_cat == "Rastreamento" else ["Cautelar"])
+    )
+    e_tipos = st.multiselect(
+        "Tipo de Serviço" if e_cat == "Rastreamento" else "Tipo de Vistoria",
+        e_opcoes,
+        default=default_tipos,
+        key=f"m_emp_tipos_{nonce}_{e_cat}",
+    )
+    e_sem_fin = st.checkbox(
+        "Sem controle financeiro (apenas agenda)",
+        value=sem_fin_ini if (editando and e_cat == cat_ini) else False,
+        key=f"m_emp_semfin_{nonce}_{e_cat}",
+    )
+
+    st.markdown("**Logo / Símbolo da Empresa**")
+    logo_atual = ((emp.get("logo_base64") or "").strip()) if editando else ""
+    e_remover_logo = False
+    if logo_atual:
+        lc1, lc2 = st.columns([0.9, 3.1])
+        with lc1:
+            try:
+                st.image(base64_para_bytes(logo_atual), width=48)
+            except Exception:
+                pass
+        with lc2:
+            e_remover_logo = st.checkbox("Remover logo atual", value=False, key=f"m_emp_remlogo_{nonce}")
+
+    e_logo_up = st.file_uploader(
+        "Anexar ou trocar símbolo (PNG ou JPG)",
+        type=["png", "jpg", "jpeg", "webp"],
+        key=f"m_emp_logo_{nonce}",
+    )
+    if e_logo_up is not None:
+        st.image(e_logo_up, width=52)
+
+    rc1, rc2 = st.columns(2)
+    with rc1:
+        e_resp = st.text_input("Responsável", value=(emp.get("responsavel") or "") if editando else "", key=f"m_emp_resp_{nonce}")
+    with rc2:
+        e_wa = st.text_input("Celular (WhatsApp)", value=(emp.get("whatsapp") or "") if editando else "", key=f"m_emp_wa_{nonce}")
+
+    if not e_sem_fin:
+        ec1, ec2 = st.columns(2)
+        with ec1:
+            e_dia = st.number_input("Dia do Pagamento", 1, 31, int(emp.get("dia_pagamento") or 15) if editando else 15, key=f"m_emp_dia_{nonce}")
+        with ec2:
+            e_val = st.number_input("Valor Padrão (R$)", min_value=0.0, value=float(emp.get("valor_padrao") or 0.0) if editando else 0.0, step=1.0, format="%.2f", key=f"m_emp_val_{nonce}")
+    else:
+        e_dia, e_val = 15, 0.0
+
+    if editando:
+        conf_id_del = f"m_del_emp_{emp['id']}_{nonce}"
+        b1, b2 = st.columns([2.1, 1.0])
+        with b1:
+            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+            clicou_salvar = st.button("💾 Salvar Alterações", key=f"m_emp_save_{nonce}", type="primary", use_container_width=True)
+        with b2:
+            render_html('<span class="marker-red marker-hidden"></span>')
+            st.button(
+                "🗑️ Excluir",
+                key=f"m_emp_del_{nonce}",
+                on_click=_cb_set_state,
+                args=("confirmacao_pendente", conf_id_del),
+                use_container_width=True,
+            )
+
+        if render_caixa_confirmacao(
+            conf_id_del,
+            f"⚠️ Excluir a empresa '{emp['nome']}'?",
+            "Ela deixará de aparecer nos novos agendamentos (o histórico antigo permanece salvo).",
+            rotulo_sim="🗑️ Sim, excluir",
+            cor_sim="red",
+        ):
+            supabase.table("vistorias_empresas").delete().eq("id", emp["id"]).execute()
+            limpar_cache_empresas()
+            st.session_state.form_emp_ver += 1
+            st.session_state.aviso_sucesso = f"Empresa '{emp['nome']}' removida."
+            st.rerun()
+    else:
+        clicou_salvar = st.button("+ Salvar Empresa", key=f"m_emp_save_{nonce}", type="primary", use_container_width=True)
+
+    if clicou_salvar:
+        if not e_nome.strip():
+            st.warning("Informe o nome da empresa.")
+            return
+        nova_logo_b64 = None if e_remover_logo else (logo_atual or None)
+        if e_logo_up is not None:
+            try:
+                nova_logo_b64 = comprimir_logo_para_base64(e_logo_up)
+            except Exception as err_l:
+                st.error(f"Erro ao processar a logo: {err_l}")
+                return
+        payload = {
+            "nome": e_nome.strip(),
+            "categoria_servico": e_cat,
+            "tipo_vistoria": ", ".join(e_tipos) if e_tipos else e_opcoes[0],
+            "sem_financeiro": bool(e_sem_fin),
+            "responsavel": e_resp.strip(),
+            "whatsapp": e_wa.strip(),
+            "dia_pagamento": int(e_dia),
+            "valor_padrao": float(e_val),
+            "logo_base64": nova_logo_b64,
+        }
+        try:
+            if editando:
+                supabase.table("vistorias_empresas").update(payload).eq("id", emp["id"]).execute()
+                st.session_state.aviso_sucesso = f"Alterações de '{e_nome.strip()}' salvas!"
+            else:
+                supabase.table("vistorias_empresas").insert(payload).execute()
+                st.session_state.aviso_sucesso = f"Empresa '{e_nome.strip()}' cadastrada com sucesso!"
+            limpar_cache_empresas()
+            st.session_state.form_emp_ver += 1
+            st.rerun()
+        except Exception as e:
+            st.error(f"Erro ao salvar empresa: {e}")
+
+
+@st.dialog("👷 Prestador de Serviço")
+def modal_prestador(prest: dict, nonce: int):
+    editando = prest is not None and prest.get("id") is not None
+    eh_adm = bool(prest and (prest.get("nome") or "").strip().lower() == PRESTADOR_PADRAO.lower())
+
+    st.markdown(f"**{'Editar Prestador' if editando else 'Novo Prestador de Serviço'}**")
+    if eh_adm:
+        st.info(f"🛡️ **{PRESTADOR_PADRAO}** é o perfil interno padrão da equipe (sem repasse externo).")
+
+    p_nome = st.text_input(
+        "Nome do Prestador",
+        value=(prest.get("nome") or "") if prest else "",
+        disabled=eh_adm,
+        key=f"m_pr_nome_{nonce}",
+    )
+    pc1, pc2 = st.columns(2)
+    with pc1:
+        p_wa = st.text_input("WhatsApp", value=(prest.get("whatsapp") or "") if prest else "", key=f"m_pr_wa_{nonce}")
+    with pc2:
+        esp_ini = (prest.get("especialidade") if prest else "Ambos") or "Ambos"
+        p_esp = st.selectbox(
+            "Especialidade",
+            ESPECIALIDADES_PRESTADOR,
+            index=ESPECIALIDADES_PRESTADOR.index(esp_ini) if esp_ini in ESPECIALIDADES_PRESTADOR else 0,
+            key=f"m_pr_esp_{nonce}",
+        )
+
+    if not eh_adm:
+        rc1, rc2 = st.columns(2)
+        with rc1:
+            tr_ini = (prest.get("tipo_repasse") if prest else "Fixo") or "Fixo"
+            p_tipo_rep = st.selectbox(
+                "Tipo de Repasse",
+                TIPOS_REPASSE_PRESTADOR,
+                index=TIPOS_REPASSE_PRESTADOR.index(tr_ini) if tr_ini in TIPOS_REPASSE_PRESTADOR else 0,
+                key=f"m_pr_trep_{nonce}",
+            )
+        with rc2:
+            lbl_rep = "Valor por OS (R$)" if p_tipo_rep == "Fixo" else "Percentual (%)"
+            p_val_rep = st.number_input(
+                lbl_rep,
+                min_value=0.0,
+                value=float(prest.get("valor_repasse") or 0.0) if prest else 0.0,
+                step=1.0,
+                format="%.2f",
+                key=f"m_pr_vrep_{nonce}",
+            )
+        p_ativo = st.checkbox("Prestador ativo nos agendamentos", value=bool(prest.get("ativo", True)) if prest else True, key=f"m_pr_ativo_{nonce}")
+    else:
+        p_tipo_rep, p_val_rep, p_ativo = "Fixo", 0.0, True
+
+    if editando and not eh_adm:
+        conf_id_del = f"m_del_prest_{prest['id']}_{nonce}"
+        b1, b2 = st.columns([2.1, 1.0])
+        with b1:
+            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+            clicou_salvar = st.button("💾 Salvar Prestador", key=f"m_pr_save_{nonce}", type="primary", use_container_width=True)
+        with b2:
+            render_html('<span class="marker-red marker-hidden"></span>')
+            st.button(
+                "🗑️ Excluir",
+                key=f"m_pr_del_{nonce}",
+                on_click=_cb_set_state,
+                args=("confirmacao_pendente", conf_id_del),
+                use_container_width=True,
+            )
+
+        if render_caixa_confirmacao(
+            conf_id_del,
+            f"⚠️ Excluir o prestador '{prest['nome']}'?",
+            "Os serviços antigos já registrados continuam salvos no histórico.",
+            rotulo_sim="🗑️ Sim, excluir",
+            cor_sim="red",
+        ):
+            supabase.table("vistorias_prestadores").delete().eq("id", prest["id"]).execute()
+            limpar_cache_prestadores()
+            st.session_state.form_prest_ver += 1
+            st.session_state.aviso_sucesso = f"Prestador '{prest['nome']}' removido."
+            st.rerun()
+    else:
+        clicou_salvar = st.button("💾 Salvar Prestador", key=f"m_pr_save_{nonce}", type="primary", use_container_width=True)
+
+    if clicou_salvar:
+        nome_final = PRESTADOR_PADRAO if eh_adm else p_nome.strip()
+        if not nome_final:
+            st.warning("Informe o nome do prestador.")
+            return
+        payload = {
+            "nome": nome_final,
+            "whatsapp": p_wa.strip(),
+            "especialidade": p_esp,
+            "tipo_repasse": p_tipo_rep,
+            "valor_repasse": float(p_val_rep),
+            "ativo": bool(p_ativo),
+        }
+        try:
+            if editando:
+                supabase.table("vistorias_prestadores").update(payload).eq("id", prest["id"]).execute()
+                st.session_state.aviso_sucesso = f"Prestador '{nome_final}' atualizado!"
+            else:
+                supabase.table("vistorias_prestadores").insert(payload).execute()
+                st.session_state.aviso_sucesso = f"Prestador '{nome_final}' cadastrado!"
+            limpar_cache_prestadores()
+            st.session_state.form_prest_ver += 1
+            st.rerun()
+        except Exception as e:
+            st.error(f"Erro ao salvar prestador: {e}")
+
+
+@st.dialog("👷 Produção por Prestador")
+def modal_producao_prestador(
+    vistorias_mes_todas: list,
+    prestadores: list,
+    mapa_empresas: dict,
+    titulo_mes: str,
+    ano: int,
+    mes: int,
+    nonce: int,
+):
+    mapa_prest = {(p.get("nome") or "").strip(): p for p in prestadores if (p.get("nome") or "").strip()}
+    nomes_op = list(mapa_prest.keys())
+    for v in vistorias_mes_todas:
+        pn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+        if pn and pn not in nomes_op:
+            nomes_op.append(pn)
+    if PRESTADOR_PADRAO not in nomes_op:
+        nomes_op.insert(0, PRESTADOR_PADRAO)
+
+    prest_sel = st.selectbox("Selecione o Prestador", nomes_op, index=0, key=f"m_prod_prest_{nonce}")
+    prest_obj = mapa_prest.get(prest_sel) or {"nome": prest_sel, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
+    eh_interno = prest_sel.lower() == PRESTADOR_PADRAO.lower()
+
+    lista_p = [
+        v for v in vistorias_mes_todas
+        if ((v.get("prestador_nome") or PRESTADOR_PADRAO).strip() == prest_sel)
+    ]
+
+    total_prod = sum(float(v.get("valor") or 0.0) for v in lista_p if v.get("status_pagamento") != "Sem Cobrança")
+    total_rep = sum(calcular_repasse_os(float(v.get("valor") or 0.0), prest_obj) for v in lista_p)
+
+    qtd_vist = sum(1 for v in lista_p if eh_servico_vistoria(v, mapa_empresas))
+    val_vist = sum(float(v.get("valor") or 0.0) for v in lista_p if eh_servico_vistoria(v, mapa_empresas) and v.get("status_pagamento") != "Sem Cobrança")
+    qtd_rast = len(lista_p) - qtd_vist
+    val_rast = total_prod - val_vist
+
+    valor_destaque = total_prod if eh_interno else total_rep
+    rotulo_destaque = f"Resumo de Produção ({titulo_mes})" if eh_interno else f"Total de Repasse ({titulo_mes})"
+    linha_extra = (
+        f"Produção gerada: <strong>{fmt_moeda(total_prod)}</strong>"
+        if not eh_interno
+        else "Perfil interno (AD Rastreamento ADM)"
+    )
+
+    render_html(
+        f"""
+        <div class="cv-prest-summary-box">
+            <div style="font-size:0.82rem;font-weight:700;color:var(--purple-soft-text);">📊 {esc(rotulo_destaque)}</div>
+            <div class="cv-prest-summary-val">{fmt_moeda(valor_destaque)}</div>
+            <div style="font-size:0.82rem;color:var(--text);">
+                <strong>{len(lista_p)}</strong> serviço(s) realizado(s) • {linha_extra}
+            </div>
+            <div style="font-size:0.78rem;color:var(--muted);margin-top:6px;">
+                • Rastreamento: <strong>{qtd_rast}</strong> ({fmt_moeda(val_rast)}) &nbsp;|&nbsp;
+                • Vistorias: <strong>{qtd_vist}</strong> ({fmt_moeda(val_vist)})
+            </div>
+        </div>
+        """
+    )
+
+    if not lista_p:
+        st.info(f"Nenhum serviço registrado para {prest_sel} em {titulo_mes}.")
+    else:
+        for item in lista_p[:12]:
+            st_p = item.get("status_pagamento", "Pendente")
+            val_i = "Sem cobrança" if st_p == "Sem Cobrança" else fmt_moeda(item.get("valor", 0))
+            rep_i = calcular_repasse_os(float(item.get("valor") or 0.0), prest_obj)
+            rep_str = f" • Repasse: <strong>{fmt_moeda(rep_i)}</strong>" if (not eh_interno and rep_i > 0) else ""
+            render_html(
+                f"""
+                <div class="cv-route-item">
+                    <div>
+                        <strong>{fmt_data_curta(item.get('data_vistoria'))}</strong> •
+                        {esc(item.get('veiculo', ''))} ({esc(item.get('placa', ''))})
+                        <span style="color:var(--muted);">— {esc(item.get('empresa_nome', ''))} • {esc(item.get('tipo_vistoria', ''))}</span>
+                    </div>
+                    <span class="cv-dist-pill">{val_i}{rep_str}</span>
+                </div>
+                """
+            )
+        if len(lista_p) > 12:
+            st.caption(f"+ {len(lista_p) - 12} serviço(s) adicionais incluídos no PDF.")
+
+        if PDF_DISPONIVEL:
+            render_html('<div class="cv-card-sep"></div>')
+            pdf_bytes = gerar_pdf_prestador(lista_p, prest_obj, titulo_mes)
+            nome_arq = re.sub(r"\W+", "_", prest_sel)
+            render_html('<span class="marker-hero-cta marker-hidden"></span>')
+            st.download_button(
+                "📄 Baixar Laudo PDF do Prestador",
+                data=pdf_bytes,
+                file_name=f"laudo_{nome_arq}_{ano}_{mes:02d}.pdf",
+                mime="application/pdf",
+                key=f"dl_laudo_prest_{nonce}_{nome_arq}",
+                type="primary",
+                use_container_width=True,
+            )
+
+
+@st.dialog("⚙️ Gerenciar OS da Empresa")
+def modal_gerenciar_os_empresa(
+    emp_nome: str,
+    lista_os: list,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    ponto_base: str,
+    recebida: bool,
+    nonce: int,
+):
+    soma = sum(float(x.get("valor") or 0.0) for x in lista_os)
+    st.markdown(f"**{emp_nome}** • {len(lista_os)} OS • **{fmt_moeda(soma)}**")
+
+    if recebida:
+        conf_id_est = f"m_est_{emp_nome}_{nonce}"
+        render_html('<span class="marker-red marker-hidden"></span>')
+        st.button(
+            f"↩️ Desfazer baixa de {emp_nome}",
+            key=f"m_btn_est_{nonce}",
+            on_click=_cb_set_state,
+            args=("confirmacao_pendente", conf_id_est),
+            use_container_width=True,
+        )
+        if render_caixa_confirmacao(
+            conf_id_est,
+            f"⚠️ Desfazer a baixa de {emp_nome}?",
+            f"{len(lista_os)} OS ({fmt_moeda(soma)}) voltarão para o status Pendente.",
+            rotulo_sim="↩️ Sim, desfazer baixa",
+            cor_sim="red",
+        ):
+            supabase.table("vistorias").update({"status_pagamento": "Pendente", "data_recebimento": None}).in_("id", [x["id"] for x in lista_os]).execute()
+            limpar_cache_vistorias()
+            st.session_state.aviso_sucesso = f"Baixa de {emp_nome} desfeita."
+            st.rerun()
+        st.markdown("---")
+
+    if not lista_os:
+        st.info("Nenhuma OS nesta lista.")
+        return
+
+    mapa_os = {
+        f"OS #{x['id']} • {fmt_data_curta(x.get('data_vistoria'))} • {x.get('veiculo', '')} ({x.get('placa', '')}) — {fmt_moeda(x.get('valor', 0))}": x
+        for x in lista_os
+    }
+    chave_sel = st.selectbox("Selecione a OS para editar ou excluir", list(mapa_os.keys()), key=f"m_fin_sel_os_{nonce}")
+    os_sel = mapa_os[chave_sel]
+    os_id = os_sel["id"]
+
+    cat_emp = (mapa_empresas.get(emp_nome, {})).get("categoria_servico") or "Vistoria"
+    opcoes_serv = TIPOS_RASTREAMENTO_OPCOES if cat_emp == "Rastreamento" else TIPOS_VISTORIA_OPCOES
+    opcoes_emp = sorted({e for e in (nomes_empresas + [emp_nome]) if e})
+
+    prest_atual = (os_sel.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    opcoes_prest = list(nomes_prestadores)
+    if prest_atual and prest_atual not in opcoes_prest:
+        opcoes_prest.append(prest_atual)
+
+    c_ep1, c_ep2 = st.columns(2)
+    with c_ep1:
+        e_emp = st.selectbox("Empresa", opcoes_emp, index=opcoes_emp.index(emp_nome) if emp_nome in opcoes_emp else 0, key=f"mf_emp_{os_id}_{nonce}")
+    with c_ep2:
+        e_prest = st.selectbox("👷 Prestador", opcoes_prest, index=opcoes_prest.index(prest_atual) if prest_atual in opcoes_prest else 0, key=f"mf_prest_{os_id}_{nonce}")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        e_cli = st.text_input("Cliente", value=os_sel.get("cliente_nome") or "", key=f"mf_cli_{os_id}_{nonce}")
+    with c2:
+        e_veic = st.text_input("Veículo", value=os_sel.get("veiculo") or "", key=f"mf_veic_{os_id}_{nonce}")
+
+    e_end = render_campo_endereco_com_busca(
+        chave_uid=f"mfin_{os_id}_{nonce}",
+        valor_inicial=os_sel.get("endereco") or "",
+        rotulo="Endereço",
+        ponto_base=ponto_base,
+    )
+
+    c3, c4 = st.columns(2)
+    with c3:
+        e_placa = st.text_input("Placa", value=os_sel.get("placa") or "", key=f"mf_pl_{os_id}_{nonce}")
+    with c4:
+        e_data = st.date_input("Data", value=parse_data(os_sel.get("data_vistoria")), format="DD/MM/YYYY", key=f"mf_dt_{os_id}_{nonce}")
+
+    c5, c6, c7 = st.columns(3)
+    with c5:
+        e_valor = st.number_input("💰 Valor (R$)", min_value=0.0, value=float(os_sel.get("valor") or 0.0), step=1.0, format="%.2f", key=f"mf_val_{os_id}_{nonce}")
+    with c6:
+        todas_op_serv = opcoes_serv + [o for o in (TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
+        serv_atual = extrair_servico_os(os_sel.get("tipo_vistoria"), cat_emp)
+        e_serv = st.selectbox("Serviço", todas_op_serv, index=todas_op_serv.index(serv_atual) if serv_atual in todas_op_serv else 0, key=f"mf_serv_{os_id}_{nonce}")
+    with c7:
+        statuses = ["Pendente", "Recebido", "Sem Cobrança"]
+        s_atual = os_sel.get("status_pagamento") or "Pendente"
+        e_status = st.selectbox("Status", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0, key=f"mf_st_{os_id}_{nonce}")
+
+    conf_del_os = f"mf_del_os_{os_id}_{nonce}"
+    b1, b2 = st.columns([2.1, 1.0])
+    with b1:
+        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+        if st.button("💾 Salvar Correção", key=f"mf_save_{os_id}_{nonce}", type="primary", use_container_width=True):
+            nova_data_rec = os_sel.get("data_recebimento")
+            if e_status == "Recebido" and not nova_data_rec:
+                nova_data_rec = hoje_br().isoformat()
+            elif e_status != "Recebido":
+                nova_data_rec = None
+            try:
+                supabase.table("vistorias").update(
+                    {
+                        "empresa_nome": e_emp.strip(),
+                        "prestador_nome": e_prest,
+                        "cliente_nome": e_cli.strip(),
+                        "endereco": e_end,
+                        "veiculo": e_veic.strip(),
+                        "placa": e_placa.strip().upper(),
+                        "data_vistoria": e_data.isoformat(),
+                        "valor": 0.0 if e_status == "Sem Cobrança" else float(e_valor),
+                        "tipo_vistoria": e_serv,
+                        "status_pagamento": e_status,
+                        "data_recebimento": nova_data_rec,
+                    }
+                ).eq("id", os_id).execute()
+                limpar_cache_vistorias()
+                st.session_state.pdfs_prontos.pop(os_id, None)
+                st.session_state.aviso_sucesso = f"OS #{os_id} atualizada com sucesso!"
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao atualizar OS: {e}")
+    with b2:
+        render_html('<span class="marker-red marker-hidden"></span>')
+        st.button(
+            "🗑️ Excluir",
+            key=f"mf_del_{os_id}_{nonce}",
+            on_click=_cb_set_state,
+            args=("confirmacao_pendente", conf_del_os),
+            use_container_width=True,
+        )
+
+    if render_caixa_confirmacao(
+        conf_del_os,
+        f"⚠️ Excluir OS #{os_id}?",
+        f"{os_sel.get('veiculo', '')} ({os_sel.get('placa', '')}) será apagada do Histórico e do Financeiro.",
+        rotulo_sim="🗑️ Sim, excluir OS",
+        cor_sim="red",
+    ):
+        supabase.table("vistorias").delete().eq("id", os_id).execute()
+        limpar_cache_vistorias()
+        st.session_state.pdfs_prontos.pop(os_id, None)
+        st.session_state.aviso_sucesso = f"OS #{os_id} excluída com sucesso!"
+        st.rerun()
+
+
+# =========================================================
+# TELA PERFIL (COM BUSCA DE ENDEREÇO / CEP NO PONTO BASE)
 # =========================================================
 def tela_perfil():
     mostrar_aviso_pendente()
@@ -4768,16 +5945,21 @@ def tela_perfil():
         st.warning("Tabela `vistorias_perfil` ainda não encontrada no Supabase.")
         return
 
-    with st.form("form_perfil_usuario"):
+    with st.container(border=True):
         st.markdown("**Dados do Vistoriador / Ponto de Partida**")
-        p_nome = st.text_input("Seu Nome", value=perfil.get("nome") or "")
-        p_tel = st.text_input("Seu Telefone / WhatsApp", value=perfil.get("telefone") or "")
-        p_base = st.text_input("Ponto Base (Rua, Bairro, Cidade - UF ou CEP)", value=perfil.get("ponto_base") or "")
-        if st.form_submit_button("💾 Salvar Perfil", type="primary", use_container_width=True):
+        p_nome = st.text_input("Seu Nome", value=perfil.get("nome") or "", key="perf_nome")
+        p_tel = st.text_input("Seu Telefone / WhatsApp", value=perfil.get("telefone") or "", key="perf_tel")
+        p_base = render_campo_endereco_com_busca(
+            chave_uid="perfil_base",
+            valor_inicial=perfil.get("ponto_base") or "",
+            rotulo="Ponto Base",
+            ponto_base=perfil.get("ponto_base") or "",
+        )
+        if st.button("💾 Salvar Perfil", key="btn_salvar_perfil", type="primary", use_container_width=True):
             payload = {
                 "nome": p_nome.strip(),
                 "telefone": p_tel.strip(),
-                "ponto_base": p_base.strip(),
+                "ponto_base": p_base,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             try:
@@ -4808,7 +5990,7 @@ def tela_perfil():
                 """
             )
         else:
-            st.warning("Não consegui localizar esse endereço exato no mapa. Tente colocar Rua, Bairro, Cidade - RN (ou o CEP).")
+            st.warning("Não consegui localizar esse endereço exato no mapa. Tente usar o CEP + lupa 🔍 acima.")
     else:
         st.info("Cadastre seu Ponto Base acima para ver a distância em km e minutos de cada atendimento.")
 
@@ -4831,206 +6013,11 @@ def tela_perfil():
 
     render_painel_armazenamento()
 
-# ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====
+
 # =========================================================
-# RADAR: PRÓXIMO ATENDIMENTO + PRÓXIMOS DIAS + RESUMO EMPRESAS
+# RESUMO POR EMPRESA E CALENDÁRIO MENSAL
 # =========================================================
-def _formatar_contagem_regressiva(dt_ag: datetime, agora: datetime):
-    diff_min = int((dt_ag - agora).total_seconds() // 60)
-    hoje = agora.date()
-    amanha = hoje + timedelta(days=1)
-
-    if diff_min < -1:
-        atraso = abs(diff_min)
-        if atraso < 60:
-            return f"⚠️ Atrasado há {atraso} min", True
-        h, m = atraso // 60, atraso % 60
-        return (f"⚠️ Atrasado há {h}h{m:02d}" if m else f"⚠️ Atrasado há {h}h"), True
-
-    if diff_min <= 5:
-        return "🚨 Começa agora", False
-    if diff_min < 60:
-        return f"⏳ Em {diff_min} min", False
-    if dt_ag.date() == hoje:
-        h, m = diff_min // 60, diff_min % 60
-        return (f"⏳ Em {h}h{m:02d}" if m else f"⏳ Em {h}h"), False
-    if dt_ag.date() == amanha:
-        return f"📅 Amanhã • {dt_ag.strftime('%H:%M')}", False
-    return f"📅 {DIAS_SEMANA_CURTO[dt_ag.weekday()]} {dt_ag.strftime('%d/%m')} • {dt_ag.strftime('%H:%M')}", False
-
-
-def render_destaque_proximo_atendimento(todos_agendamentos: list, mapa_empresas: dict, ponto_base: str):
-    agora = agora_br()
-    hoje_iso = agora.date().isoformat()
-    candidatos = [
-        ag for ag in todos_agendamentos
-        if agendamento_ativo(ag) and str(ag.get("data_agendamento", ""))[:10] >= hoje_iso
-    ]
-    if not candidatos:
-        return
-
-    candidatos.sort(key=lambda a: (str(a.get("data_agendamento", ""))[:10], normalizar_hora(a.get("hora_agendamento"))))
-    prox = candidatos[0]
-
-    dt_d = parse_data(prox.get("data_agendamento"))
-    dt_h = parse_hora(prox.get("hora_agendamento"))
-    dt_ag = datetime(dt_d.year, dt_d.month, dt_d.day, dt_h.hour, dt_h.minute, tzinfo=FUSO_BR)
-    texto_contagem, esta_atrasado = _formatar_contagem_regressiva(dt_ag, agora)
-
-    emp_nome = prox.get("empresa_nome", "")
-    emp_info = mapa_empresas.get(emp_nome, {})
-    cat_emp = emp_info.get("categoria_servico") or (
-        "Rastreamento" if "ad rastreamento" in emp_nome.lower() else "Vistoria"
-    )
-    eh_rastreamento = not eh_servico_vistoria(prox, mapa_empresas)
-    badge_cls = "cv-badge-red" if eh_rastreamento else "cv-badge-purple"
-    emp_badge_html = html_badge_empresa(emp_nome, mapa_empresas, badge_cls)
-    pre_badge_html = '<span class="cv-badge-amber">⏳ Pré-agendado</span>' if prox.get("status") == "Pré-agendada" else ""
-
-    veic_txt = (prox.get("veiculo") or "").strip()
-    placa_txt = (prox.get("placa") or "").strip()
-    titulo_veic = f"{esc(veic_txt)} • {esc(placa_txt)}" if placa_txt else esc(veic_txt or "Veículo a confirmar")
-    serv_txt = (prox.get("tipo_servico") or "").strip()
-    cli_txt = (prox.get("cliente_nome") or "").strip()
-    end_txt = (prox.get("endereco") or "").strip()
-    obs_txt = (prox.get("observacao") or "").strip()
-
-    dist_info = calcular_distancia_rota(ponto_base, end_txt) if (ponto_base and end_txt) else None
-    partes_sub = []
-    if serv_txt:
-        partes_sub.append(esc(serv_txt))
-    if cli_txt:
-        partes_sub.append(esc(cli_txt))
-    if end_txt:
-        tempo_str = f" (~{fmt_tempo(dist_info['minutos'])})" if dist_info else ""
-        partes_sub.append(f"📍 {esc(end_txt)}{tempo_str}")
-    linha_sub = " • ".join(partes_sub)
-    obs_html = f'<div class="{"cv-card-late-sub" if esta_atrasado else "cv-card-sub"}">📝 <strong>Obs.:</strong> {esc(obs_txt)}</div>' if obs_txt else ""
-
-    if prox.get("status") == "Pré-agendada":
-        msg_cam = mensagem_pre_agendamento_whatsapp(
-            cli_txt, veic_txt, placa_txt, prox.get("data_agendamento", ""), prox.get("hora_agendamento", ""), obs_txt
-        )
-        rotulo_wa_prox = "💬 Pedir Docs / Contrato"
-    else:
-        msg_cam = mensagem_a_caminho_whatsapp(cli_txt, cat_emp, serv_txt, veic_txt, placa_txt)
-        rotulo_wa_prox = "💬 A caminho"
-
-    wa_url = link_whatsapp_com_fallback(prox.get("cliente_whatsapp", ""), msg_cam)
-    maps_url = link_rota_maps(end_txt)
-    maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Abrir Rota</a>' if maps_url else ""
-
-    card_cls = "cv-next-card-late" if esta_atrasado else "cv-next-card"
-    kicker_txt = "🚨 ATENDIMENTO EM ATRASO" if esta_atrasado else "🔔 PRÓXIMO ATENDIMENTO"
-    pill_cls = "cv-badge-danger" if esta_atrasado else "cv-next-countdown"
-    title_cls = "cv-card-late-title" if esta_atrasado else "cv-card-title"
-    sub_cls = "cv-card-late-sub" if esta_atrasado else "cv-card-sub"
-    hora_label = normalizar_hora(prox.get("hora_agendamento"))
-
-    render_html(
-        f"""
-        <div class="{card_cls}">
-            <div class="cv-next-top">
-                <span class="cv-next-kicker">{kicker_txt}</span>
-                <span class="{pill_cls}">{esc(texto_contagem)}</span>
-            </div>
-            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
-                <span style="font-size:1.08rem;font-weight:800;">{hora_label}</span>
-                {emp_badge_html}
-                {pre_badge_html}
-            </div>
-            <div class="{title_cls}">{titulo_veic}</div>
-            <div class="{sub_cls}">{linha_sub}</div>
-            {obs_html}
-            <div class="cv-card-links-row">
-                <a class="wa-btn-wide" href="{wa_url}" target="_blank">{rotulo_wa_prox}</a>
-                {maps_html}
-            </div>
-        </div>
-        """
-    )
-
-
-def render_radar_proximos_dias(todos_agendamentos: list, mapa_empresas: dict):
-    hoje = hoje_br()
-    amanha = hoje + timedelta(days=1)
-    hoje_iso = hoje.isoformat()
-
-    por_dia = {}
-    for ag in todos_agendamentos:
-        if not agendamento_ativo(ag):
-            continue
-        dt_iso = str(ag.get("data_agendamento", ""))[:10]
-        if dt_iso >= hoje_iso:
-            por_dia.setdefault(dt_iso, []).append(ag)
-
-    datas_ordenadas = sorted(por_dia.keys())[:6]
-
-    with st.container(border=True):
-        render_html(
-            """
-            <div class="cv-radar-head">
-                <span class="cv-radar-title">📋 Radar: Próximos Dias</span>
-                <span class="cv-radar-alarm-pill">🔔 Alarmes: 12h, 2h e 30m</span>
-            </div>
-            """
-        )
-        if not datas_ordenadas:
-            st.caption("Nenhum agendamento futuro registrado nos próximos dias.")
-            return
-
-        for idx_r, dt_iso in enumerate(datas_ordenadas):
-            dt_obj = parse_data(dt_iso)
-            lista = sorted(por_dia[dt_iso], key=lambda a: normalizar_hora(a.get("hora_agendamento")))
-
-            tem_vist = any(eh_servico_vistoria(a, mapa_empresas) for a in lista)
-            tem_rast = any(not eh_servico_vistoria(a, mapa_empresas) for a in lista)
-            dots_dia = (" 🟣" if tem_vist else "") + (" 🔴" if tem_rast else "")
-
-            if dt_obj == hoje:
-                nome_dia = f"Hoje ({DIAS_SEMANA_CURTO[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')})"
-            elif dt_obj == amanha:
-                nome_dia = f"Amanhã ({DIAS_SEMANA_CURTO[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')})"
-            else:
-                nome_dia = f"{DIAS_SEMANA_RADAR[dt_obj.weekday()]} ({dt_obj.strftime('%d/%m')})"
-
-            horarios_bolinhas = " • ".join(
-                f"{normalizar_hora(a.get('hora_agendamento'))} {'⏳' if a.get('status') == 'Pré-agendada' else ('🟣' if eh_servico_vistoria(a, mapa_empresas) else '🔴')}"
-                for a in lista
-            )
-            primeiro_h = normalizar_hora(lista[0].get("hora_agendamento"))[:2] + "h"
-            rotulo_btn = f"{len(lista)} hoje ›" if dt_obj == hoje else f"{len(lista)} • 1º às {primeiro_h} ›"
-
-            c_info, c_go = st.columns([3.2, 1.35])
-            with c_info:
-                render_html('<span class="cv-radar-row-marker marker-hidden"></span>')
-                render_html(
-                    f'<div class="cv-radar-day-title">{esc(nome_dia)}{dots_dia}</div>'
-                    f'<div class="cv-radar-times">{horarios_bolinhas}</div>'
-                )
-            with c_go:
-                if st.button(rotulo_btn, key=f"radar_ir_{dt_iso}", use_container_width=True):
-                    st.session_state.os_card_aberto_id = None
-                    st.session_state.ag_edit_aberto_id = None
-                    st.session_state.confirmacao_pendente = None
-                    st.session_state.cal_filtro_emp = None
-                    st.session_state.cal_data_selecionada = dt_obj
-                    st.session_state.cal_mes = dt_obj.month
-                    st.session_state.cal_ano = dt_obj.year
-                    if dt_obj == hoje:
-                        st.session_state.agenda_filtro = "Hoje"
-                    elif dt_obj == amanha:
-                        st.session_state.agenda_filtro = "Amanhã"
-                    else:
-                        st.session_state.agenda_filtro = "Calendário"
-                    st.rerun()
-
-            if idx_r < len(datas_ordenadas) - 1:
-                render_html('<div class="cv-radar-divider"></div>')
-
-
 def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
-    """Gaveta retrátil na aba Agenda com botões clicáveis por empresa que filtram o Calendário."""
     hoje = hoje_br()
     inicio_sem = hoje - timedelta(days=hoje.weekday())
     sab_sem = inicio_sem + timedelta(days=5)
@@ -5081,9 +6068,7 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             st_e["prox_sem"] += 1
             st_e["datas_prox"].append(dt_iso)
 
-        tipo_lbl = (ag.get("tipo_servico") or "").strip()
-        if not tipo_lbl:
-            tipo_lbl = "Rastreamento" if eh_rast else "Vistoria"
+        tipo_lbl = (ag.get("tipo_servico") or "").strip() or ("Rastreamento" if eh_rast else "Vistoria")
         st_e["tipos_pend"][tipo_lbl] = st_e["tipos_pend"].get(tipo_lbl, 0) + 1
 
     for v in vistorias_mes:
@@ -5134,9 +6119,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
 
         def _abrir_cal_filtrado(emp_alvo: str, tipo_f: str, ini_d: date, fim_d: date, rotulo_f: str, datas_lista: list, eh_rast_f: bool):
             alvo_dt = parse_data(min(datas_lista)) if datas_lista else ini_d
-            st.session_state.os_card_aberto_id = None
-            st.session_state.ag_edit_aberto_id = None
-            st.session_state.os_concl_aberto_id = None
             st.session_state.confirmacao_pendente = None
             st.session_state.agenda_filtro = "Calendário"
             st.session_state.cal_mes = alvo_dt.month
@@ -5195,7 +6177,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
                         f"📅 Esta semana\n{d['esta_sem']}",
                         key=f"emp_stat_sem_{idx_emp}",
                         disabled=(d["esta_sem"] == 0),
-                        help=f"Ver dias de {emp_nome} nesta semana no Calendário",
                         use_container_width=True,
                     ):
                         _abrir_cal_filtrado(
@@ -5212,7 +6193,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
                         f"📆 Próxima sem.\n{d['prox_sem']}",
                         key=f"emp_stat_prox_{idx_emp}",
                         disabled=(d["prox_sem"] == 0),
-                        help=f"Ver dias de {emp_nome} na próxima semana no Calendário",
                         use_container_width=True,
                     ):
                         _abrir_cal_filtrado(
@@ -5229,7 +6209,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
                         f"✅ Concluídas\n{d['concluidas']}",
                         key=f"emp_stat_conc_{idx_emp}",
                         disabled=(d["concluidas"] == 0),
-                        help=f"Ver serviços concluídos de {emp_nome} em {MESES_PT[hoje.month]}",
                         use_container_width=True,
                     ):
                         ini_mes = date(hoje.year, hoje.month, 1)
@@ -5246,9 +6225,6 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
                         )
 
 
-# =========================================================
-# CALENDÁRIO VISUAL MENSAL (COM FERIADOS E FILTRO EMPRESA)
-# =========================================================
 def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filtro_emp: dict = None, feriados: list = None):
     hoje = hoje_br()
     cal_ano = st.session_state.cal_ano
@@ -5406,28 +6382,13 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                                 elif eh_hoje:
                                     render_html('<span class="marker-cal-today marker-hidden"></span>')
 
-                        if eh_domingo:
-                            dica_dia = "Domingo (sem expediente)"
-                        elif fer_fechado:
-                            dica_dia = f"Feriado (Sem atendimento): {fer_dia.get('descricao', '')}"
-                        elif fer_aberto:
-                            dica_dia = f"Feriado com atendimento liberado: {fer_dia.get('descricao', '')}"
-                        elif info_d["qtd"]:
-                            dica_dia = f"{info_d['qtd']} atendimento(s) em {dt_dia.strftime('%d/%m')}"
-                        else:
-                            dica_dia = f"Dia livre ({dt_dia.strftime('%d/%m')})"
-
                         if st.button(
                             rotulo_dia,
                             key=f"cal_d_{cal_ano}_{cal_mes}_{idx_sem}_{dia_num}",
                             type=btn_tipo,
                             disabled=eh_domingo,
-                            help=dica_dia,
                             use_container_width=True,
                         ):
-                            st.session_state.os_card_aberto_id = None
-                            st.session_state.ag_edit_aberto_id = None
-                            st.session_state.os_concl_aberto_id = None
                             st.session_state.confirmacao_pendente = None
                             st.session_state.cal_data_selecionada = dt_dia
                             if filtro_emp:
@@ -5440,7 +6401,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
 
 
 # =========================================================
-# TELA 2: AGENDA (RADAR + OBSERVAÇÃO + FERIADOS + CALENDÁRIO)
+# TELA 2: AGENDA (LIMPA, RÁPIDA, MODAIS + GAVETAS NO RODAPÉ)
 # =========================================================
 def tela_agenda():
     mostrar_aviso_pendente()
@@ -5452,6 +6413,7 @@ def tela_agenda():
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
+    nomes_prestadores = listar_nomes_prestadores()
     feriados = carregar_feriados()
     todos_agendamentos = carregar_agendamentos(apenas_agendadas=False)
 
@@ -5461,11 +6423,12 @@ def tela_agenda():
         if ok_auto:
             todos_agendamentos = carregar_agendamentos(apenas_agendadas=False)
 
-    atrasadas_ou_frustradas = [ag for ag in todos_agendamentos if ag.get("status") == "Frustrada" or agendamento_esta_atrasado(ag)]
-    ver = st.session_state.form_ag_ver
-
+    atrasadas_ou_frustradas = [
+        ag for ag in todos_agendamentos
+        if ag.get("status") == "Frustrada" or agendamento_esta_atrasado(ag)
+    ]
     qtd_alerta = len(atrasadas_ou_frustradas)
-    rotulo_alerta = f"Atrasadas ({qtd_alerta})" if qtd_alerta else "Atrasadas"
+    rotulo_alerta = f"⚠️ Atrasadas ({qtd_alerta})" if qtd_alerta else "Atrasadas"
 
     fc1, fc2, fc3, fc4 = st.columns(4)
     for idx, (col, chave_f, label_f) in enumerate(
@@ -5474,12 +6437,16 @@ def tela_agenda():
         with col:
             if idx == 0:
                 render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
-            if st.button(label_f, key=f"flt_{chave_f}", type="primary" if st.session_state.agenda_filtro == chave_f else "secondary", use_container_width=True):
+            if chave_f == "Atrasadas" and qtd_alerta > 0:
+                render_html('<span class="marker-pill-pulse marker-hidden"></span>')
+            if st.button(
+                label_f,
+                key=f"flt_{chave_f}",
+                type="primary" if st.session_state.agenda_filtro == chave_f else "secondary",
+                use_container_width=True,
+            ):
                 st.session_state.agenda_filtro = chave_f
                 st.session_state.cal_filtro_emp = None
-                st.session_state.os_card_aberto_id = None
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.os_concl_aberto_id = None
                 st.session_state.confirmacao_pendente = None
                 if chave_f == "Hoje":
                     st.session_state.cal_data_selecionada = hoje
@@ -5494,12 +6461,24 @@ def tela_agenda():
     u1, u2 = st.columns([4.5, 0.7])
     with u1:
         render_html('<span class="cv-util-row-marker marker-hidden"></span>')
-        if not st.session_state.mostrar_novo_ag:
-            render_html('<span class="marker-lavender marker-hidden"></span>')
-        if st.button("▲ Fechar Novo Agendamento" if st.session_state.mostrar_novo_ag else "+ Novo Agendamento", key="btn_toggle_novo_ag", type="primary" if st.session_state.mostrar_novo_ag else "secondary", use_container_width=True):
-            st.session_state.mostrar_novo_ag = not st.session_state.mostrar_novo_ag
-            st.session_state.confirmacao_pendente = None
-            st.rerun()
+        render_html('<span class="marker-hero-cta marker-hidden"></span>')
+        if st.button("+ Novo Agendamento", key="btn_open_modal_novo_ag", use_container_width=True):
+            if st.session_state.agenda_filtro == "Amanhã":
+                data_def = proximo_dia_util_atendimento(amanha, feriados=feriados)
+            elif st.session_state.agenda_filtro == "Calendário":
+                data_def = proximo_dia_util_atendimento(st.session_state.cal_data_selecionada or hoje, feriados=feriados)
+            else:
+                data_def = proximo_dia_util_atendimento(hoje, feriados=feriados)
+            modal_novo_agendamento(
+                data_def,
+                mapa_empresas,
+                nomes_empresas,
+                nomes_prestadores,
+                todos_agendamentos,
+                feriados,
+                ponto_base,
+                nonce=proximo_nonce(),
+            )
     with u2:
         if st.button("🔄", key="btn_sync_gcal", help="Sincronizar agora com Google Agenda", use_container_width=True):
             ok_sync, msg_sync = sincronizar_google_agenda(mapa_empresas=mapa_empresas, todos_ags_cache=todos_agendamentos)
@@ -5510,135 +6489,6 @@ def tela_agenda():
                 st.session_state.aviso_alerta = msg_sync
             st.rerun()
 
-    if st.session_state.mostrar_novo_ag:
-        if st.session_state.agenda_filtro == "Amanhã":
-            data_default_novo = proximo_dia_util_atendimento(amanha, feriados=feriados)
-        elif st.session_state.agenda_filtro == "Calendário":
-            data_default_novo = proximo_dia_util_atendimento(st.session_state.cal_data_selecionada or hoje, feriados=feriados)
-        else:
-            data_default_novo = proximo_dia_util_atendimento(hoje, feriados=feriados)
-
-        with st.container(border=True):
-            st.markdown("**📅 Novo Agendamento (Seg a Sáb • 07:00 às 17:30 • blocos de 1h30)**")
-            if nomes_empresas:
-                empresa_sel = st.selectbox("Empresa", nomes_empresas, key=f"ag_emp_{ver}")
-                emp_obj = mapa_empresas.get(empresa_sel, {})
-                cat_emp = emp_obj.get("categoria_servico") or "Vistoria"
-                opcoes_serv = parse_tipos_empresa(emp_obj.get("tipo_vistoria"), cat_emp)
-                if len(opcoes_serv) == 1:
-                    opcoes_serv = opcoes_por_categoria(cat_emp)
-            else:
-                empresa_sel = st.text_input("Empresa", key=f"ag_emp_txt_{ver}")
-                cat_emp, opcoes_serv = "Vistoria", TIPOS_VISTORIA_OPCOES
-
-            rotulo_serv = "Tipo de Serviço (Rastreamento)" if cat_emp == "Rastreamento" else "Tipo de Vistoria"
-            tipo_serv_sel = st.selectbox(rotulo_serv, opcoes_serv, key=f"ag_serv_{ver}_{empresa_sel}_{cat_emp}")
-
-            c1, c2 = st.columns(2)
-            with c1:
-                cliente_nome = st.text_input("Cliente", key=f"ag_cli_{ver}")
-            with c2:
-                cliente_wa = st.text_input("WhatsApp do Cliente", key=f"ag_wa_{ver}")
-
-            endereco_cli = st.text_input("Endereço do Cliente (rua, bairro e cidade ou CEP para cálculo de km)", key=f"ag_end_{ver}")
-
-            v1, v2 = st.columns([2, 1])
-            with v1:
-                veiculo = st.text_input("Veículo", key=f"ag_veic_{ver}")
-            with v2:
-                placa = st.text_input("Placa", key=f"ag_placa_{ver}")
-
-            d1, d2 = st.columns(2)
-            with d1:
-                data_ag = st.date_input("Data", value=data_default_novo, format="DD/MM/YYYY", key=f"ag_data_{ver}")
-            ocupados_data, disponiveis_data = obter_horarios_status(todos_agendamentos, data_ag.isoformat(), feriados=feriados)
-            with d2:
-                hora_sel_op = st.selectbox("Horário Disponível", disponiveis_data + ["Outro horário..."], key=f"ag_hora_sel_{ver}_{data_ag.isoformat()}")
-
-            if hora_sel_op == "Outro horário...":
-                hora_escolhida_fmt = st.time_input("Informe o horário", value=time(8, 30), key=f"ag_hora_custom_{ver}_{data_ag.isoformat()}").strftime("%H:%M")
-            else:
-                hora_escolhida_fmt = hora_sel_op
-
-            obs_novo = st.text_area(
-                "📝 Observação (opcional)",
-                placeholder="Ex: Portão azul, falar com a esposa, avisar ao chegar, levar troco...",
-                height=75,
-                key=f"ag_obs_{ver}",
-            )
-
-            bloq_fer_n, fer_n = feriado_bloqueia_data(data_ag, feriados)
-            if data_ag.weekday() == 6:
-                st.error("⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30 (último início às 16:00).")
-            elif bloq_fer_n:
-                st.error(f"🚫 Feriado sem atendimento: {fer_n.get('descricao', 'Feriado')}. Ative 'Trabalhar neste feriado' na data correspondente se quiser abrir este dia.")
-            else:
-                if fer_n:
-                    st.info(f"✅ Feriado com atendimento liberado: {fer_n.get('descricao', 'Feriado')}.")
-                if disponiveis_data:
-                    st.caption(f"🟢 {len(disponiveis_data)} horário(s) livre(s) em {data_ag.strftime('%d/%m/%Y')}: {', '.join(disponiveis_data)}")
-                else:
-                    st.warning(f"Todos os horários padrão (07:00 às 16:00) estão preenchidos em {data_ag.strftime('%d/%m/%Y')}.")
-
-            if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
-                st.error(f"⛔ O horário **{hora_escolhida_fmt}** em **{data_ag.strftime('%d/%m/%Y')}** conflita com um atendimento já marcado (janela de 1h30)!")
-
-            render_html('<span class="marker-hero-cta marker-hidden"></span>')
-            if st.button("📅 Salvar na Agenda", key=f"btn_salvar_ag_{ver}", use_container_width=True):
-                if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
-                    st.warning("Preencha Empresa, Cliente, Veículo e Placa.")
-                else:
-                    valido_h, msg_h = validar_horario_atendimento(data_ag, hora_escolhida_fmt, feriados=feriados)
-                    if not valido_h:
-                        st.error(msg_h)
-                    else:
-                        conflito = verificar_conflito_horario(data_ag.isoformat(), hora_escolhida_fmt)
-                        if conflito:
-                            st.error(
-                                f"⛔ Não é possível agendar! A faixa de 1h30 conflita com o atendimento em "
-                                f"**{data_ag.strftime('%d/%m/%Y')}** às **{conflito.get('hora_agendamento', '')}** "
-                                f"({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
-                            )
-                        else:
-                            payload_novo = {
-                                "empresa_id": None,
-                                "empresa_nome": empresa_sel.strip(),
-                                "tipo_servico": tipo_serv_sel,
-                                "cliente_nome": cliente_nome.strip(),
-                                "cliente_whatsapp": cliente_wa.strip(),
-                                "endereco": endereco_cli.strip(),
-                                "veiculo": veiculo.strip(),
-                                "placa": placa.strip().upper(),
-                                "data_agendamento": data_ag.isoformat(),
-                                "hora_agendamento": hora_escolhida_fmt,
-                                "observacao": obs_novo.strip(),
-                                "status": "Agendada",
-                                "origem": "App",
-                            }
-                            try:
-                                ev_id_novo, err_g = gcal_criar_evento(payload_novo, mapa_empresas=mapa_empresas)
-                                payload_novo["google_event_id"] = ev_id_novo
-                                supabase.table("agendamentos").insert(payload_novo).execute()
-                                limpar_cache_agendamentos()
-                                st.session_state.form_ag_ver += 1
-                                st.session_state.mostrar_novo_ag = False
-                                st.session_state.cal_filtro_emp = None
-                                st.session_state.cal_data_selecionada = data_ag
-                                st.session_state.cal_mes = data_ag.month
-                                st.session_state.cal_ano = data_ag.year
-                                if data_ag == hoje:
-                                    st.session_state.agenda_filtro = "Hoje"
-                                elif data_ag == amanha:
-                                    st.session_state.agenda_filtro = "Amanhã"
-                                else:
-                                    st.session_state.agenda_filtro = "Calendário"
-                                st.session_state.aviso_sucesso = f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt} com alarmes (12h, 2h e 30m) no Google Agenda!"
-                                if err_g:
-                                    st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"Erro ao salvar agendamento: {e}")
-
     if st.session_state.agenda_filtro == "Atrasadas":
         render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas / Frustradas • {len(atrasadas_ou_frustradas)} atendimento(s)</div>')
         if not atrasadas_ou_frustradas:
@@ -5646,7 +6496,17 @@ def tela_agenda():
             return
         dists_atraso = calcular_distancias_em_lote(ponto_base, atrasadas_ou_frustradas)
         for ag in atrasadas_ou_frustradas:
-            render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="ag_atraso", ponto_base=ponto_base, dist_info=dists_atraso.get(ag["id"]), mostrar_data=True)
+            render_card_agendamento(
+                ag,
+                mapa_empresas,
+                nomes_empresas,
+                nomes_prestadores,
+                feriados,
+                prefixo="ag_atraso",
+                ponto_base=ponto_base,
+                dist_info=dists_atraso.get(ag["id"]),
+                mostrar_data=True,
+            )
         return
 
     if st.session_state.agenda_filtro == "Calendário":
@@ -5669,9 +6529,7 @@ def tela_agenda():
                     if (v.get("empresa_nome") or "Sem empresa").strip() == f_emp
                     and (not f_dia_foco or str(v.get("data_vistoria", ""))[:10] == f_dia_foco)
                 ]
-                render_html(
-                    f'<div class="cv-day-summary-slim">✅ {esc(f_emp)} • {len(vists_f)} concluída(s) ({esc(f_rot)}){sufixo_foco}</div>'
-                )
+                render_html(f'<div class="cv-day-summary-slim">✅ {esc(f_emp)} • {len(vists_f)} concluída(s) ({esc(f_rot)}){sufixo_foco}</div>')
                 if not vists_f:
                     st.info("Nenhum serviço concluído encontrado para este filtro.")
                 else:
@@ -5681,6 +6539,8 @@ def tela_agenda():
                             v,
                             mapa_empresas,
                             nomes_empresas,
+                            nomes_prestadores,
+                            ponto_base,
                             prefixo="cal_emp_conc",
                             mapa_wa_id=mapa_wa_id,
                             mapa_wa_placa=mapa_wa_placa,
@@ -5696,9 +6556,7 @@ def tela_agenda():
                     ],
                     key=lambda x: (str(x.get("data_agendamento", ""))[:10], normalizar_hora(x.get("hora_agendamento"))),
                 )
-                render_html(
-                    f'<div class="cv-day-summary-slim">📋 {esc(f_emp)} • {len(ags_f)} agendamento(s) ({esc(f_rot)}){sufixo_foco}</div>'
-                )
+                render_html(f'<div class="cv-day-summary-slim">📋 {esc(f_emp)} • {len(ags_f)} agendamento(s) ({esc(f_rot)}){sufixo_foco}</div>')
                 if not ags_f:
                     st.info("Nenhum agendamento encontrado para este filtro.")
                 else:
@@ -5708,6 +6566,8 @@ def tela_agenda():
                             ag,
                             mapa_empresas,
                             nomes_empresas,
+                            nomes_prestadores,
+                            feriados,
                             prefixo="cal_emp_flt",
                             ponto_base=ponto_base,
                             dist_info=dists_f.get(ag["id"]),
@@ -5717,9 +6577,6 @@ def tela_agenda():
 
         data_ref = st.session_state.cal_data_selecionada or hoje
     elif st.session_state.agenda_filtro == "Hoje":
-        render_destaque_proximo_atendimento(todos_agendamentos, mapa_empresas, ponto_base)
-        render_radar_proximos_dias(todos_agendamentos, mapa_empresas)
-        render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
         data_ref = hoje
     else:
         data_ref = amanha
@@ -5753,16 +6610,8 @@ def tela_agenda():
             else data_ref.strftime("%d/%m/%Y")
         )
         marker_ref = "cv-fer-card-open" if trab_ref else "cv-fer-card-closed"
-        st_badge_ref = (
-            '<span class="cv-badge-green">✅ Feriado com Atendimento</span>'
-            if trab_ref
-            else '<span class="cv-badge-red">🚫 Fechado (Feriado)</span>'
-        )
-        rec_badge_ref = (
-            '<span class="cv-badge-purple">Todo ano</span>'
-            if eh_rec_ref
-            else '<span class="cv-badge-amber">Data fixa</span>'
-        )
+        st_badge_ref = '<span class="cv-badge-green">✅ Feriado com Atendimento</span>' if trab_ref else '<span class="cv-badge-red">🚫 Fechado (Feriado)</span>'
+        rec_badge_ref = '<span class="cv-badge-purple">Todo ano</span>' if eh_rec_ref else '<span class="cv-badge-amber">Data fixa</span>'
 
         with st.container(border=True):
             render_html(
@@ -5789,9 +6638,9 @@ def tela_agenda():
                         limpar_cache_feriados()
                         st.session_state.form_fer_ver += 1
                         st.session_state.aviso_sucesso = (
-                            f"Agenda liberada para {data_ref.strftime('%d/%m/%Y')} ({fer_ref.get('descricao', '')}) no app e no site!"
+                            f"Agenda liberada para {data_ref.strftime('%d/%m/%Y')}!"
                             if novo_trab_ref
-                            else f"Feriado {data_ref.strftime('%d/%m/%Y')} fechado novamente no app e no site."
+                            else f"Feriado {data_ref.strftime('%d/%m/%Y')} fechado novamente."
                         )
                         st.rerun()
                     except Exception as e:
@@ -5803,22 +6652,84 @@ def tela_agenda():
 
             if render_caixa_confirmacao(
                 conf_id_fer,
-                f"⚠️ Deseja realmente excluir o feriado '{fer_ref.get('descricao', '')}'?",
+                f"⚠️ Excluir o feriado '{fer_ref.get('descricao', '')}'?",
                 "A data voltará a ser um dia normal de atendimento.",
                 rotulo_sim="🗑️ Sim, excluir",
                 cor_sim="red",
             ):
-                try:
-                    supabase.table("vistorias_feriados").delete().eq("id", fer_ref["id"]).execute()
-                    limpar_cache_feriados()
-                    st.session_state.form_fer_ver += 1
-                    st.session_state.aviso_sucesso = f"Feriado '{fer_ref.get('descricao', '')}' removido."
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao remover feriado: {e}")
-    elif data_ref.weekday() != 6:
+                supabase.table("vistorias_feriados").delete().eq("id", fer_ref["id"]).execute()
+                limpar_cache_feriados()
+                st.session_state.form_fer_ver += 1
+                st.session_state.aviso_sucesso = f"Feriado '{fer_ref.get('descricao', '')}' removido."
+                st.rerun()
+
+    if data_ref.weekday() != 6 and (not fer_ref_fechado) and horarios_disponiveis:
+        pills_livres = "".join(f'<span class="cv-slot-pill-free">{h}</span>' for h in horarios_disponiveis)
+        render_html(f'<div class="cv-slots-bar">{pills_livres}</div>')
+
+    if not ags_do_dia:
+        if data_ref.weekday() == 6:
+            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 17:30).")
+        elif fer_ref_fechado:
+            st.info("Dia bloqueado como feriado. Ative a chave acima se desejar liberar o atendimento nesta data.")
+        else:
+            st.info("Nenhum agendamento para este dia — todos os horários padrão (07:00 às 16:00) estão livres.")
+    else:
+        for ag in ags_do_dia:
+            render_card_agendamento(
+                ag,
+                mapa_empresas,
+                nomes_empresas,
+                nomes_prestadores,
+                feriados,
+                prefixo=f"dia_{data_ref.isoformat()}",
+                ponto_base=ponto_base,
+                dist_info=distancias_dia.get(ag["id"]),
+                eh_mais_proximo=(ag["id"] == id_mais_proximo),
+                mostrar_data=False,
+            )
+
+    # GAVETAS RECOLHIDAS NO FINAL DA TELA (AGENDA LIMPA)
+    render_html('<div class="cv-card-sep"></div>')
+    render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
+
+    if ponto_base and ags_do_dia:
+        if dist_mais_proximo:
+            aprox_m = "~" if dist_mais_proximo.get("estimada") else ""
+            titulo_gaveta = f"🧭 Distância do Ponto Base • Mais próximo: {aprox_m}{fmt_km(dist_mais_proximo['km'])} (~{fmt_tempo(dist_mais_proximo['minutos'])})"
+        else:
+            titulo_gaveta = "🧭 Distância do Ponto Base"
+
+        with st.expander(titulo_gaveta, expanded=False):
+            render_html('<span class="cv-route-inner-marker marker-hidden"></span>')
+            st.caption(f"Referência: {ponto_base}")
+            linhas_rota = []
+            for idx, (ag_r, d_r) in enumerate(todos_com_dist, start=1):
+                eh_top = ag_r["id"] == id_mais_proximo
+                tag = '<span class="cv-badge-green">⭐ Mais próximo</span> ' if eh_top else f"<strong>{idx}º</strong> "
+                pill_cls = "cv-dist-pill-closest" if eh_top else "cv-dist-pill"
+                aprox = "~" if d_r.get("estimada") else ""
+                linhas_rota.append(
+                    f'<div class="cv-route-item"><div>{tag}⏰ <strong>{esc(ag_r.get("hora_agendamento", ""))}</strong> • '
+                    f'{esc(ag_r.get("veiculo", ""))} ({esc(ag_r.get("cliente_nome", ""))}) '
+                    f'<span style="color:var(--muted);">— {esc(ag_r.get("endereco", ""))}</span></div>'
+                    f'<span class="{pill_cls}">📍 {aprox}{fmt_km(d_r["km"])} • ⏱️ ~{fmt_tempo(d_r["minutos"])}</span></div>'
+                )
+            for ag_s in [ag for ag in ags_do_dia if ag["id"] not in distancias_dia]:
+                motivo = "Endereço não informado" if not (ag_s.get("endereco") or "").strip() else "Endereço não localizado no mapa"
+                linhas_rota.append(
+                    f'<div class="cv-route-item"><div>⏰ <strong>{esc(ag_s.get("hora_agendamento", ""))}</strong> • '
+                    f'{esc(ag_s.get("veiculo", ""))} ({esc(ag_s.get("cliente_nome", ""))})</div>'
+                    f'<span class="cv-badge-amber">⚠️ {motivo}</span></div>'
+                )
+            render_html("".join(linhas_rota))
+            if horarios_preenchidos:
+                st.caption(f"Horários preenchidos: {', '.join(horarios_preenchidos)}")
+
+    if (not fer_ref) and data_ref.weekday() != 6:
         ver_f_ref = st.session_state.form_fer_ver
         with st.expander(f"🚫 Marcar {data_ref.strftime('%d/%m')} como folga ou feriado", expanded=False):
+            render_html('<span class="cv-fer-expander-marker marker-hidden"></span>')
             nf_desc_d = st.text_input(
                 "Motivo (feriado, ponto facultativo ou folga)",
                 placeholder="Ex: Recesso, Feriado Municipal, Folga técnica",
@@ -5855,67 +6766,70 @@ def tela_agenda():
                     except Exception as e:
                         st.error(f"Erro ao bloquear data: {e}")
 
-    if data_ref.weekday() != 6 and (not fer_ref_fechado) and horarios_disponiveis:
-        pills_livres = "".join(f'<span class="cv-slot-pill-free">{h}</span>' for h in horarios_disponiveis)
-        render_html(f'<div class="cv-slots-bar">{pills_livres}</div>')
-
-    if ponto_base and ags_do_dia:
-        if dist_mais_proximo:
-            aprox_m = "~" if dist_mais_proximo.get("estimada") else ""
-            titulo_gaveta = f"🧭 Distância do Ponto Base • Mais próximo: {aprox_m}{fmt_km(dist_mais_proximo['km'])} (~{fmt_tempo(dist_mais_proximo['minutos'])})"
-        else:
-            titulo_gaveta = "🧭 Distância do Ponto Base"
-
-        with st.expander(titulo_gaveta, expanded=False):
-            render_html('<span class="cv-route-inner-marker marker-hidden"></span>')
-            st.caption(f"Referência: {ponto_base}")
-            linhas_rota = []
-            for idx, (ag_r, d_r) in enumerate(todos_com_dist, start=1):
-                eh_top = ag_r["id"] == id_mais_proximo
-                tag = '<span class="cv-badge-green">⭐ Mais próximo</span> ' if eh_top else f"<strong>{idx}º</strong> "
-                pill_cls = "cv-dist-pill-closest" if eh_top else "cv-dist-pill"
-                aprox = "~" if d_r.get("estimada") else ""
-                linhas_rota.append(
-                    f'<div class="cv-route-item"><div>{tag}⏰ <strong>{esc(ag_r.get("hora_agendamento", ""))}</strong> • '
-                    f'{esc(ag_r.get("veiculo", ""))} ({esc(ag_r.get("cliente_nome", ""))}) '
-                    f'<span style="color:var(--muted);">— {esc(ag_r.get("endereco", ""))}</span></div>'
-                    f'<span class="{pill_cls}">📍 {aprox}{fmt_km(d_r["km"])} • ⏱️ ~{fmt_tempo(d_r["minutos"])}</span></div>'
-                )
-            for ag_s in [ag for ag in ags_do_dia if ag["id"] not in distancias_dia]:
-                motivo = "Endereço não informado" if not (ag_s.get("endereco") or "").strip() else "Endereço não localizado no mapa"
-                linhas_rota.append(
-                    f'<div class="cv-route-item"><div>⏰ <strong>{esc(ag_s.get("hora_agendamento", ""))}</strong> • '
-                    f'{esc(ag_s.get("veiculo", ""))} ({esc(ag_s.get("cliente_nome", ""))})</div>'
-                    f'<span class="cv-badge-amber">⚠️ {motivo}</span></div>'
-                )
-            render_html("".join(linhas_rota))
-            if horarios_preenchidos:
-                st.caption(f"Horários preenchidos: {', '.join(horarios_preenchidos)}")
-
-    if not ags_do_dia:
-        if data_ref.weekday() == 6:
-            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 17:30).")
-        elif fer_ref_fechado:
-            st.info("Dia bloqueado como feriado. Ative a chave acima se desejar liberar o atendimento nesta data.")
-        else:
-            st.info("Nenhum agendamento para este dia — todos os horários (07:00, 08:30, 10:00, 13:00, 14:30 e 16:00) estão livres.")
-    else:
-        for ag in ags_do_dia:
-            render_card_agendamento(
-                ag,
-                mapa_empresas,
-                nomes_empresas,
-                prefixo=f"dia_{data_ref.isoformat()}",
-                ponto_base=ponto_base,
-                dist_info=distancias_dia.get(ag["id"]),
-                eh_mais_proximo=(ag["id"] == id_mais_proximo),
-                mostrar_data=False,
-            )
-
 
 # =========================================================
-# TELA 3: OS (GUIA CLARO + ATALHO AGENDA + REABRIR OS)
+# TELA 3: OS (CONCLUÍDAS E PENDENTES COM MODAIS FLUTUANTES)
 # =========================================================
+def _render_card_os_concluida(
+    v: dict,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    ponto_base: str,
+    prefixo: str,
+    mapa_wa_id: dict = None,
+    mapa_wa_placa: dict = None,
+):
+    st_pg = v.get("status_pagamento", "Pendente")
+    badge = "cv-badge-green" if st_pg == "Recebido" else ("cv-badge-amber" if st_pg == "Sem Cobrança" else "cv-badge-purple")
+    valor_str = "Sem cobrança" if st_pg == "Sem Cobrança" else fmt_moeda(v.get("valor", 0))
+    cli_txt = f"👤 {esc(v['cliente_nome'])} • " if v.get("cliente_nome") else ""
+    prest_v = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    emp_inline = html_empresa_inline(v["empresa_nome"], mapa_empresas)
+    end_txt = f"<div class='cv-card-sub'>📍 {esc(v['endereco'])}</div>" if v.get("endereco") else ""
+    uid = f"{prefixo}_{v['id']}"
+
+    oferta_html = ""
+    if eh_servico_vistoria(v, mapa_empresas):
+        tel_cli = buscar_whatsapp_os(v, mapa_wa_id or {}, mapa_wa_placa or {})
+        msg_oferta = mensagem_oferta_rastreador(v.get("cliente_nome", ""), v.get("veiculo", ""), v.get("placa", ""), v.get("data_vistoria", ""))
+        wa_oferta_url = link_whatsapp_com_fallback(tel_cli, msg_oferta)
+        oferta_html = f'<div class="cv-card-links-row"><a class="wa-btn-wide" href="{wa_oferta_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a></div>'
+
+    render_html(
+        f"""
+        <div class="cv-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="cv-card-title">OS #{v['id']} • {esc(v['veiculo'])} ({esc(v['placa'])})</span>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <span class="cv-badge-prest">👷 {esc(prest_v)}</span>
+                    <span class="{badge}">{esc(st_pg)}</span>
+                </div>
+            </div>
+            <div class="cv-card-sub">
+                {cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} •
+                <strong style="color:var(--text);">{valor_str}</strong>
+            </div>
+            {end_txt}
+            {oferta_html}
+        </div>
+        """
+    )
+
+    render_html('<span class="marker-drawer marker-hidden"></span>')
+    if st.button("📋 Ver foto / PDF / Editar", key=f"btn_open_modal_{uid}", use_container_width=True):
+        modal_detalhes_os(
+            v,
+            mapa_empresas,
+            nomes_empresas,
+            nomes_prestadores,
+            ponto_base=ponto_base,
+            nonce=proximo_nonce(),
+        )
+
+    render_html('<div class="cv-card-sep"></div>')
+
+
 def tela_ordem_servico():
     mostrar_aviso_pendente()
 
@@ -5923,6 +6837,8 @@ def tela_ordem_servico():
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
+    nomes_prestadores = listar_nomes_prestadores()
+    feriados = carregar_feriados()
     hoje = hoje_br()
 
     todos_ags = carregar_agendamentos(apenas_agendadas=False)
@@ -5930,24 +6846,36 @@ def tela_ordem_servico():
     agendadas = [a for a in todos_ags if agendamento_ativo(a)]
     atrasadas_frust = [a for a in todos_ags if a.get("status") == "Frustrada" or agendamento_esta_atrasado(a)]
 
-    render_html(
-        """
-        <div class="cv-os-guide">
-            📌 <strong>Aba de Ordens de Serviço:</strong> aqui você finaliza serviços já realizados ou consulta o histórico.
-            Para marcar um novo horário, use a aba <strong>📅 Agenda</strong>.
-        </div>
-        """
-    )
-    render_html('<span class="marker-lavender marker-hidden"></span>')
-    if st.button("📅 Quero fazer um Novo Agendamento (ir para Agenda)", key="atalho_os_para_ag", use_container_width=True):
-        st.session_state.pagina = "Agenda"
-        fechar_paineis_abertos()
-        st.session_state.mostrar_novo_ag = True
-        st.rerun()
+    at1, at2 = st.columns(2)
+    with at1:
+        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+        render_html('<span class="marker-hero-cta marker-hidden"></span>')
+        if st.button("+ Novo Agendamento", key="atalho_os_novo_ag", use_container_width=True):
+            modal_novo_agendamento(
+                proximo_dia_util_atendimento(hoje, feriados=feriados),
+                mapa_empresas,
+                nomes_empresas,
+                nomes_prestadores,
+                todos_ags,
+                feriados,
+                ponto_base,
+                nonce=proximo_nonce(),
+            )
+    with at2:
+        render_html('<span class="marker-lavender marker-hidden"></span>')
+        if st.button("+ Lançar OS Avulsa", key="btn_open_os_avulsa", use_container_width=True):
+            modal_finalizar_os(
+                mapa_empresas,
+                nomes_empresas,
+                nomes_prestadores,
+                ponto_base=ponto_base,
+                nonce=proximo_nonce(),
+                ag=None,
+            )
 
     termo_os = st.text_input(
         "Pesquisar OS",
-        placeholder="🔍 Pesquisar veículo, placa, cliente, empresa ou nº da OS...",
+        placeholder="🔍 Pesquisar veículo, placa, cliente, prestador, empresa ou nº da OS...",
         label_visibility="collapsed",
         key="busca_os_inteligente",
     ).strip()
@@ -5970,26 +6898,32 @@ def tela_ordem_servico():
                 st.markdown(f"#### 📌 Agendadas / Pendentes ({len(ags_encontradas)})")
                 dists_busca = calcular_distancias_em_lote(ponto_base, ags_encontradas)
                 for ag in ags_encontradas:
-                    render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_busca", ponto_base=ponto_base, dist_info=dists_busca.get(ag["id"]), mostrar_data=True)
+                    render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_busca", ponto_base=ponto_base, dist_info=dists_busca.get(ag["id"]), mostrar_data=True)
             if os_encontradas:
                 st.markdown(f"#### ✅ Concluídas ({len(os_encontradas)})")
                 for v in os_encontradas:
-                    _render_card_os_concluida(v, mapa_empresas, nomes_empresas, prefixo="os_busca_conc", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
+                    _render_card_os_concluida(v, mapa_empresas, nomes_empresas, nomes_prestadores, ponto_base, prefixo="os_busca_conc", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
         return
 
     qtd_af = len(atrasadas_frust)
-    lbl_af = f"Atrasadas ({qtd_af})" if qtd_af else "Atrasadas"
+    lbl_af = f"⚠️ Atrasadas ({qtd_af})" if qtd_af else "Atrasadas"
 
     s1, s2, s3, s4 = st.columns(4)
-    for idx, (col, chave_sub, rotulo_sub) in enumerate([(s1, "OS do Dia", "OS do Dia"), (s2, "Próximas OS", "Próximas"), (s3, "Atrasadas / Frustradas", lbl_af), (s4, "Histórico de OS", "Histórico")]):
+    for idx, (col, chave_sub, rotulo_sub) in enumerate(
+        [(s1, "OS do Dia", "OS do Dia"), (s2, "Próximas OS", "Próximas"), (s3, "Atrasadas / Frustradas", lbl_af), (s4, "Histórico de OS", "Histórico")]
+    ):
         with col:
             if idx == 0:
                 render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
-            if st.button(rotulo_sub, key=f"sub_os_{chave_sub}", type="primary" if st.session_state.os_subaba == chave_sub else "secondary", use_container_width=True):
+            if chave_sub == "Atrasadas / Frustradas" and qtd_af > 0:
+                render_html('<span class="marker-pill-pulse marker-hidden"></span>')
+            if st.button(
+                rotulo_sub,
+                key=f"sub_os_{chave_sub}",
+                type="primary" if st.session_state.os_subaba == chave_sub else "secondary",
+                use_container_width=True,
+            ):
                 st.session_state.os_subaba = chave_sub
-                st.session_state.os_card_aberto_id = None
-                st.session_state.ag_edit_aberto_id = None
-                st.session_state.os_concl_aberto_id = None
                 st.session_state.confirmacao_pendente = None
                 st.rerun()
 
@@ -6006,12 +6940,12 @@ def tela_ordem_servico():
             ordenados_h = sorted([(a["id"], dists_hoje[a["id"]]) for a in ags_hoje if a["id"] in dists_hoje and agendamento_ativo(a)], key=lambda x: x[1]["km"])
             id_prox_h = ordenados_h[0][0] if ordenados_h else None
             for ag in ags_hoje:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_hoje", ponto_base=ponto_base, dist_info=dists_hoje.get(ag["id"]), eh_mais_proximo=(ag["id"] == id_prox_h), mostrar_data=False)
+                render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_hoje", ponto_base=ponto_base, dist_info=dists_hoje.get(ag["id"]), eh_mais_proximo=(ag["id"] == id_prox_h), mostrar_data=False)
 
         if concl_hoje:
             st.markdown(f"#### ✅ Concluídas Hoje ({len(concl_hoje)})")
             for v in concl_hoje:
-                _render_card_os_concluida(v, mapa_empresas, nomes_empresas, prefixo="os_dia_conc", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
+                _render_card_os_concluida(v, mapa_empresas, nomes_empresas, nomes_prestadores, ponto_base, prefixo="os_dia_conc", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
 
     elif st.session_state.os_subaba == "Próximas OS":
         proximas = [a for a in agendadas if str(a.get("data_agendamento", ""))[:10] > hoje.isoformat()]
@@ -6021,7 +6955,7 @@ def tela_ordem_servico():
         else:
             dists_prox = calcular_distancias_em_lote(ponto_base, proximas)
             for ag in proximas:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_prox", ponto_base=ponto_base, dist_info=dists_prox.get(ag["id"]), mostrar_data=True)
+                render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_prox", ponto_base=ponto_base, dist_info=dists_prox.get(ag["id"]), mostrar_data=True)
 
     elif st.session_state.os_subaba == "Atrasadas / Frustradas":
         render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas ou Frustradas • {len(atrasadas_frust)} pendência(s)</div>')
@@ -6030,7 +6964,7 @@ def tela_ordem_servico():
         else:
             dists_af = calcular_distancias_em_lote(ponto_base, atrasadas_frust)
             for ag in atrasadas_frust:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prefixo="os_atraso", ponto_base=ponto_base, dist_info=dists_af.get(ag["id"]), mostrar_data=True)
+                render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_atraso", ponto_base=ponto_base, dist_info=dists_af.get(ag["id"]), mostrar_data=True)
 
     else:
         vistorias = carregar_vistorias()
@@ -6039,348 +6973,146 @@ def tela_ordem_servico():
             st.info("Nenhuma Ordem de Serviço concluída ainda.")
         else:
             for v in vistorias:
-                _render_card_os_concluida(v, mapa_empresas, nomes_empresas, prefixo="os_hist", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
-
-    render_html('<div class="cv-card-sep"></div>')
-    if not st.session_state.mostrar_nova_os:
-        render_html('<span class="marker-lavender marker-hidden"></span>')
-    if st.button(
-        "▲ Fechar Lançamento Avulso" if st.session_state.mostrar_nova_os else "+ Lançar Serviço Já Feito (sem agendamento)",
-        key="btn_toggle_nova_os",
-        type="primary" if st.session_state.mostrar_nova_os else "secondary",
-        use_container_width=True,
-    ):
-        st.session_state.mostrar_nova_os = not st.session_state.mostrar_nova_os
-        st.session_state.confirmacao_pendente = None
-        st.rerun()
-
-    if st.session_state.mostrar_nova_os:
-        render_formulario_os(mapa_empresas, nomes_empresas, chave_prefixo="avulsa", ag=None)
-
-
-def _render_card_os_concluida(v: dict, mapa_empresas: dict, nomes_empresas: list, prefixo: str, mapa_wa_id: dict = None, mapa_wa_placa: dict = None):
-    st_pg = v.get("status_pagamento", "Pendente")
-    badge = "cv-badge-green" if st_pg == "Recebido" else ("cv-badge-amber" if st_pg == "Sem Cobrança" else "cv-badge-purple")
-    valor_str = "Sem cobrança" if st_pg == "Sem Cobrança" else fmt_moeda(v.get("valor", 0))
-    cli_txt = f"👤 {esc(v['cliente_nome'])} • " if v.get("cliente_nome") else ""
-    emp_inline = html_empresa_inline(v["empresa_nome"], mapa_empresas)
-    end_txt = f"<div class='cv-card-sub'>📍 {esc(v['endereco'])}</div>" if v.get("endereco") else ""
-    uid = f"{prefixo}_{v['id']}"
-    aberto = st.session_state.os_concl_aberto_id == uid
-
-    oferta_html = ""
-    if eh_servico_vistoria(v, mapa_empresas):
-        tel_cli = buscar_whatsapp_os(v, mapa_wa_id or {}, mapa_wa_placa or {})
-        msg_oferta = mensagem_oferta_rastreador(v.get("cliente_nome", ""), v.get("veiculo", ""), v.get("placa", ""), v.get("data_vistoria", ""))
-        wa_oferta_url = link_whatsapp_com_fallback(tel_cli, msg_oferta)
-        oferta_html = f'<div class="cv-card-links-row"><a class="wa-btn-wide" href="{wa_oferta_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a></div>'
-
-    render_html(
-        f"""
-        <div class="cv-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <span class="cv-card-title">OS #{v['id']} • {esc(v['veiculo'])} ({esc(v['placa'])})</span>
-                <span class="{badge}">{esc(st_pg)}</span>
-            </div>
-            <div class="cv-card-sub">
-                {cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} •
-                <strong style="color:var(--text);">{valor_str}</strong>
-            </div>
-            {end_txt}
-            {oferta_html}
-        </div>
-        """
-    )
-
-    render_html('<span class="marker-drawer marker-hidden"></span>')
-    if st.button("▲ Fechar detalhes" if aberto else "📷 Ver foto / Editar ▾", key=f"btn_open_{uid}", use_container_width=True):
-        st.session_state.os_concl_aberto_id = None if aberto else uid
-        st.session_state.confirmacao_pendente = None
-        st.rerun()
-
-    if aberto:
-        with st.container(border=True):
-            if v.get("cliente_nome"):
-                st.write(f"**Cliente:** {v['cliente_nome']}")
-            if uid in st.session_state.fotos_abertas:
-                foto_b64 = carregar_foto_os(v["id"])
-                if foto_b64:
-                    st.image(base64_para_bytes(foto_b64), width=260)
-                else:
-                    st.caption("Sem foto anexada nesta OS.")
-            else:
-                if st.button("📷 Ver foto anexada", key=f"ver_foto_{uid}"):
-                    st.session_state.fotos_abertas.add(uid)
-                    st.rerun()
-
-            if v.get("agendamento_id"):
-                conf_id_reabrir = f"reabrir_{uid}"
-                render_html('<span class="marker-red marker-hidden"></span>')
-                if st.button("↩️ Encerrou sem querer? Reabrir na Agenda", key=f"btn_{conf_id_reabrir}", use_container_width=True):
-                    st.session_state.confirmacao_pendente = conf_id_reabrir
-                    st.rerun()
-
-                if render_caixa_confirmacao(
-                    conf_id_reabrir,
-                    f"⚠️ Reabrir OS #{v['id']} na Agenda?",
-                    "A OS concluída será desfeita e o atendimento voltará como 'Agendada' na Agenda e no Google Agenda.",
-                    rotulo_sim="↩️ Sim, reabrir na Agenda",
-                    cor_sim="red",
-                ):
-                    try:
-                        ag_res = (
-                            supabase.table("agendamentos")
-                            .select("*")
-                            .eq("id", v["agendamento_id"])
-                            .limit(1)
-                            .execute()
-                        )
-                        supabase.table("agendamentos").update({"status": "Agendada"}).eq("id", v["agendamento_id"]).execute()
-                        if ag_res.data and ag_res.data[0].get("google_event_id"):
-                            gcal_atualizar_evento(
-                                ag_res.data[0]["google_event_id"],
-                                ag_res.data[0],
-                                mapa_empresas=mapa_empresas,
-                                concluida=False,
-                            )
-                        supabase.table("vistorias").delete().eq("id", v["id"]).execute()
-                        limpar_cache_agendamentos()
-                        limpar_cache_vistorias()
-                        st.session_state.os_concl_aberto_id = None
-                        st.session_state.aviso_sucesso = f"OS #{v['id']} desfeita! O atendimento voltou para a Agenda."
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro ao reabrir atendimento: {e}")
-
-            render_editor_os(v, mapa_empresas, nomes_empresas, prefixo_key=prefixo)
+                _render_card_os_concluida(v, mapa_empresas, nomes_empresas, nomes_prestadores, ponto_base, prefixo="os_hist", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
 
 
 # =========================================================
-# TELA 4: EMPRESAS PARCEIRAS (COM TRAVA AO EXCLUIR)
+# TELA 4: EMPRESAS PARCEIRAS & PRESTADORES (COM MODAIS)
 # =========================================================
 def tela_empresas():
     mostrar_aviso_pendente()
-    ver = st.session_state.form_emp_ver
-    empresas = carregar_empresas()
-    mapa_empresas = {e["nome"]: e for e in empresas}
-    render_html(f'<div class="cv-day-summary-slim">🤝 Empresas Parceiras • {len(empresas)} cadastrada(s)</div>')
 
-    if not empresas:
-        st.info("Nenhuma empresa cadastrada ainda. Adicione a primeira abaixo.")
-    else:
-        for emp in empresas:
-            wa_url = link_whatsapp(emp.get("whatsapp", ""))
+    t1, t2 = st.columns(2)
+    with t1:
+        render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
+        if st.button(
+            "🏢 Empresas Parceiras",
+            key="sub_tab_emp",
+            type="primary" if st.session_state.emp_subaba == "Empresas" else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state.emp_subaba = "Empresas"
+            st.session_state.confirmacao_pendente = None
+            st.rerun()
+    with t2:
+        if st.button(
+            "👷 Prestadores",
+            key="sub_tab_prest",
+            type="primary" if st.session_state.emp_subaba == "Prestadores" else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state.emp_subaba = "Prestadores"
+            st.session_state.confirmacao_pendente = None
+            st.rerun()
+
+    if st.session_state.emp_subaba == "Prestadores":
+        prestadores = carregar_prestadores()
+        render_html(f'<div class="cv-day-summary-slim">👷 Prestadores de Serviço • {len(prestadores)} cadastrado(s)</div>')
+
+        render_html('<span class="marker-hero-cta marker-hidden"></span>')
+        if st.button("+ Adicionar Novo Prestador", key="btn_open_modal_novo_prest", use_container_width=True):
+            modal_prestador(None, nonce=proximo_nonce())
+
+        render_html('<div class="cv-card-sep"></div>')
+
+        for p in prestadores:
+            nome_p = (p.get("nome") or "").strip()
+            eh_adm = nome_p.lower() == PRESTADOR_PADRAO.lower()
+            ativo_p = p.get("ativo", True) is not False
+            wa_url = link_whatsapp(p.get("whatsapp", ""))
             wa_html = f'<a class="wa-btn" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
-            cat_emp = emp.get("categoria_servico") or "Vistoria"
-            sem_fin_emp = bool(emp.get("sem_financeiro"))
-            tipos_label = emp.get("tipo_vistoria") or opcoes_por_categoria(cat_emp)[0]
-            cat_badge = '<span class="cv-badge-red">📡 Rastreamento</span>' if cat_emp == "Rastreamento" else '<span class="cv-badge-purple">🔍 Vistoria</span>'
-            fin_txt = "Somente Agenda (Sem Cobrança)" if sem_fin_emp else f"Paga dia {int(emp.get('dia_pagamento') or 15):02d} • {fmt_moeda(emp.get('valor_padrao', 0))}"
-            titulo_emp_html = html_titulo_empresa(emp["nome"], mapa_empresas)
-            aberto = st.session_state.emp_edit_aberto_id == emp["id"]
+
+            if eh_adm:
+                rep_txt = "Equipe Interna (ADM)"
+                badge_p = '<span class="cv-badge-purple">🛡️ Padrão ADM</span>'
+            else:
+                val_r = float(p.get("valor_repasse") or 0.0)
+                rep_txt = (
+                    f"Repasse: {val_r:.1f}% por OS"
+                    if "percent" in str(p.get("tipo_repasse") or "").lower()
+                    else f"Repasse: {fmt_moeda(val_r)} fixo por OS"
+                )
+                badge_p = '<span class="cv-badge-green">Ativo</span>' if ativo_p else '<span class="cv-badge-amber">Inativo</span>'
 
             render_html(
                 f"""
                 <div class="cv-card">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
                         <div style="flex:1;min-width:180px;">
-                            <div>{titulo_emp_html}</div>
+                            <div class="cv-card-title">👷 {esc(nome_p)}</div>
                             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;">
-                                {cat_badge}
-                                <span class="cv-badge-amber">{esc(tipos_label)}</span>
+                                {badge_p}
+                                <span class="cv-badge-amber">{esc(p.get('especialidade') or 'Ambos')}</span>
                             </div>
-                            <div class="cv-card-sub">Resp.: {esc(emp.get('responsavel') or '-')} • {fin_txt}</div>
+                            <div class="cv-card-sub">{esc(rep_txt)}</div>
                         </div>
                         <div>{wa_html}</div>
                     </div>
                 </div>
                 """
             )
-
             render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("▲ Fechar edição" if aberto else "⚙️ Editar / Excluir ▾", key=f"toggle_emp_edit_{emp['id']}", use_container_width=True):
-                st.session_state.emp_edit_aberto_id = None if aberto else emp["id"]
-                st.session_state.confirmacao_pendente = None
-                st.rerun()
-
-            if aberto:
-                with st.container(border=True):
-                    e_nome = st.text_input("Nome da Empresa", value=emp["nome"], key=f"ee_nome_{emp['id']}_{ver}")
-                    e_cat = st.radio("Serviço que a empresa presta", CATEGORIAS_EMPRESA, index=CATEGORIAS_EMPRESA.index(cat_emp) if cat_emp in CATEGORIAS_EMPRESA else 0, horizontal=True, key=f"ee_cat_{emp['id']}_{ver}")
-                    e_opcoes = opcoes_por_categoria(e_cat)
-                    e_tipos = st.multiselect("Tipo de Serviço" if e_cat == "Rastreamento" else "Tipo de Vistoria", e_opcoes, default=parse_tipos_empresa(emp.get("tipo_vistoria"), e_cat), key=f"ee_tipos_{emp['id']}_{ver}_{e_cat}")
-                    e_sem_fin = st.checkbox("Sem controle financeiro (apenas agenda)", value=sem_fin_emp if e_cat == cat_emp else (e_cat == "Rastreamento"), key=f"ee_semfin_{emp['id']}_{ver}_{e_cat}")
-
-                    st.markdown("**Logo / Símbolo da Empresa (opcional)**")
-                    logo_atual = (emp.get("logo_base64") or "").strip()
-                    if logo_atual:
-                        lc1, lc2 = st.columns([0.9, 3.1])
-                        with lc1:
-                            try:
-                                st.image(base64_para_bytes(logo_atual), width=48)
-                            except Exception:
-                                pass
-                        with lc2:
-                            e_remover_logo = st.checkbox("Remover logo atual", value=False, key=f"ee_remlogo_{emp['id']}_{ver}")
-                    else:
-                        e_remover_logo = False
-
-                    e_logo_up = st.file_uploader(
-                        "Anexar ou trocar símbolo (PNG ou JPG)",
-                        type=["png", "jpg", "jpeg", "webp"],
-                        key=f"ee_logo_{emp['id']}_{ver}",
-                    )
-                    if e_logo_up is not None:
-                        st.image(e_logo_up, width=52)
-
-                    e_resp = st.text_input("Nome do Responsável", value=emp.get("responsavel") or "", key=f"ee_resp_{emp['id']}_{ver}")
-                    e_wa = st.text_input("Celular (WhatsApp)", value=emp.get("whatsapp") or "", key=f"ee_wa_{emp['id']}_{ver}")
-
-                    if not e_sem_fin:
-                        ec1, ec2 = st.columns(2)
-                        with ec1:
-                            e_dia = st.number_input("Dia do Pagamento", 1, 31, int(emp.get("dia_pagamento") or 15), key=f"ee_dia_{emp['id']}_{ver}")
-                        with ec2:
-                            e_val = st.number_input("Valor Padrão (R$)", min_value=0.0, value=float(emp.get("valor_padrao") or 0.0), step=1.0, format="%.2f", key=f"ee_val_{emp['id']}_{ver}")
-                    else:
-                        e_dia, e_val = 15, 0.0
-
-                    conf_id_del_emp = f"del_emp_{emp['id']}_{ver}"
-                    b1, b2 = st.columns([2.0, 1.0])
-                    with b1:
-                        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                        if st.button("💾 Salvar Alterações", key=f"ee_save_{emp['id']}_{ver}", type="primary", use_container_width=True):
-                            nova_logo_b64 = None if e_remover_logo else (logo_atual or None)
-                            if e_logo_up is not None:
-                                try:
-                                    nova_logo_b64 = comprimir_logo_para_base64(e_logo_up)
-                                except Exception as err_l:
-                                    st.error(f"Erro ao processar a logo: {err_l}")
-                                    nova_logo_b64 = logo_atual or None
-                            try:
-                                supabase.table("vistorias_empresas").update(
-                                    {
-                                        "nome": e_nome.strip(),
-                                        "categoria_servico": e_cat,
-                                        "tipo_vistoria": ", ".join(e_tipos) if e_tipos else e_opcoes[0],
-                                        "sem_financeiro": bool(e_sem_fin),
-                                        "responsavel": e_resp.strip(),
-                                        "whatsapp": e_wa.strip(),
-                                        "dia_pagamento": int(e_dia),
-                                        "valor_padrao": float(e_val),
-                                        "logo_base64": nova_logo_b64,
-                                    }
-                                ).eq("id", emp["id"]).execute()
-                                limpar_cache_empresas()
-                                st.session_state.emp_edit_aberto_id = None
-                                st.session_state.form_emp_ver += 1
-                                st.session_state.aviso_sucesso = f"Alterações de '{e_nome.strip()}' salvas!"
-                                st.rerun()
-                            except Exception as e:
-                                if "logo_base64" in str(e):
-                                    st.error("Rode o comando SQL no Supabase para criar a coluna `logo_base64` na tabela `vistorias_empresas`.")
-                                else:
-                                    st.error(f"Erro ao salvar alterações: {e}")
-                    with b2:
-                        render_html('<span class="marker-red marker-hidden"></span>')
-                        if st.button("🗑️ Excluir", key=f"ee_del_{emp['id']}_{ver}", use_container_width=True):
-                            st.session_state.confirmacao_pendente = conf_id_del_emp
-                            st.rerun()
-
-                    if render_caixa_confirmacao(
-                        conf_id_del_emp,
-                        f"⚠️ Deseja realmente excluir a empresa '{emp['nome']}'?",
-                        "Ela deixará de aparecer nas listas de novos agendamentos (o histórico antigo permanece salvo).",
-                        rotulo_sim="🗑️ Sim, excluir empresa",
-                        cor_sim="red",
-                    ):
-                        supabase.table("vistorias_empresas").delete().eq("id", emp["id"]).execute()
-                        limpar_cache_empresas()
-                        st.session_state.emp_edit_aberto_id = None
-                        st.session_state.form_emp_ver += 1
-                        st.session_state.aviso_sucesso = f"Empresa '{emp['nome']}' removida."
-                        st.rerun()
-
+            if st.button("⚙️ Editar prestador", key=f"btn_ed_prest_{p.get('id') or nome_p}", use_container_width=True):
+                modal_prestador(p, nonce=proximo_nonce())
             render_html('<div class="cv-card-sep"></div>')
+        return
 
-    abrir_novo_emp = st.session_state.mostrar_nova_emp or (not empresas)
-    if not abrir_novo_emp:
-        render_html('<span class="marker-lavender marker-hidden"></span>')
-    if st.button("▲ Fechar Nova Empresa" if abrir_novo_emp else "+ Adicionar Nova Empresa", key="btn_toggle_nova_emp", type="primary" if abrir_novo_emp else "secondary", use_container_width=True):
-        st.session_state.mostrar_nova_emp = not abrir_novo_emp
-        st.rerun()
+    empresas = carregar_empresas()
+    mapa_empresas = {e["nome"]: e for e in empresas}
+    render_html(f'<div class="cv-day-summary-slim">🤝 Empresas Parceiras • {len(empresas)} cadastrada(s)</div>')
 
-    if abrir_novo_emp:
-        with st.container(border=True):
-            st.markdown("**🤝 Nova Empresa Parceira**")
-            nome = st.text_input("Nome da Empresa", key=f"emp_nome_{ver}")
-            categoria_sel = st.radio("Serviço que a empresa presta", CATEGORIAS_EMPRESA, horizontal=True, key=f"emp_cat_{ver}")
-            if categoria_sel == "Rastreamento":
-                tipos_sel = st.multiselect("Tipo de Serviço", TIPOS_RASTREAMENTO_OPCOES, default=TIPOS_RASTREAMENTO_OPCOES, key=f"emp_tipos_ras_{ver}")
-                sem_fin = st.checkbox("Sem controle financeiro (apenas agenda de horários, sem cobrança)", value=True, key=f"emp_semfin_ras_{ver}")
-            else:
-                tipos_sel = st.multiselect("Tipo de Vistoria", TIPOS_VISTORIA_OPCOES, default=["Cautelar"], key=f"emp_tipos_vis_{ver}")
-                sem_fin = st.checkbox("Sem controle financeiro (apenas agenda)", value=False, key=f"emp_semfin_vis_{ver}")
+    render_html('<span class="marker-hero-cta marker-hidden"></span>')
+    if st.button("+ Adicionar Nova Empresa", key="btn_open_modal_nova_emp", use_container_width=True):
+        modal_empresa(None, nonce=proximo_nonce())
 
-            logo_up_nova = st.file_uploader(
-                "Logo / Símbolo da Empresa (opcional — PNG ou JPG)",
-                type=["png", "jpg", "jpeg", "webp"],
-                key=f"emp_logo_{ver}",
-            )
-            if logo_up_nova is not None:
-                st.image(logo_up_nova, width=52)
+    render_html('<div class="cv-card-sep"></div>')
 
-            responsavel = st.text_input("Nome do Responsável", key=f"emp_resp_{ver}")
-            whatsapp = st.text_input("Celular (WhatsApp)", key=f"emp_wa_{ver}")
+    if not empresas:
+        st.info("Nenhuma empresa cadastrada ainda. Toque no botão acima para adicionar.")
+        return
 
-            if not sem_fin:
-                c1, c2 = st.columns(2)
-                with c1:
-                    dia_pagamento = st.number_input("Dia do Pagamento", 1, 31, 15, step=1, key=f"emp_dia_{ver}")
-                with c2:
-                    valor_padrao = st.number_input("Valor Padrão (R$)", min_value=0.0, value=0.0, step=1.0, format="%.2f", key=f"emp_val_{ver}")
-            else:
-                dia_pagamento, valor_padrao = 15, 0.0
+    for emp in empresas:
+        wa_url = link_whatsapp(emp.get("whatsapp", ""))
+        wa_html = f'<a class="wa-btn" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
+        cat_emp = emp.get("categoria_servico") or "Vistoria"
+        sem_fin_emp = bool(emp.get("sem_financeiro"))
+        tipos_label = emp.get("tipo_vistoria") or opcoes_por_categoria(cat_emp)[0]
+        cat_badge = '<span class="cv-badge-red">📡 Rastreamento</span>' if cat_emp == "Rastreamento" else '<span class="cv-badge-purple">🔍 Vistoria</span>'
+        if cat_emp == "Rastreamento":
+            fin_txt = "Instalação R$ 50 • Manut./Retirada R$ 30 (editável)"
+        elif sem_fin_emp:
+            fin_txt = "Somente Agenda (Sem Cobrança)"
+        else:
+            fin_txt = f"Paga dia {int(emp.get('dia_pagamento') or 15):02d} • {fmt_moeda(emp.get('valor_padrao', 0))}"
+        titulo_emp_html = html_titulo_empresa(emp["nome"], mapa_empresas)
 
-            if st.button("+ Salvar Empresa", key=f"btn_salvar_emp_{ver}", type="primary", use_container_width=True):
-                if not nome.strip():
-                    st.warning("Informe o nome da empresa.")
-                else:
-                    logo_nova_b64 = None
-                    if logo_up_nova is not None:
-                        try:
-                            logo_nova_b64 = comprimir_logo_para_base64(logo_up_nova)
-                        except Exception as err_l:
-                            st.error(f"Erro ao processar a logo: {err_l}")
-                            return
-                    try:
-                        supabase.table("vistorias_empresas").insert(
-                            {
-                                "nome": nome.strip(),
-                                "categoria_servico": categoria_sel,
-                                "tipo_vistoria": ", ".join(tipos_sel) if tipos_sel else opcoes_por_categoria(categoria_sel)[0],
-                                "sem_financeiro": bool(sem_fin),
-                                "responsavel": responsavel.strip(),
-                                "whatsapp": whatsapp.strip(),
-                                "dia_pagamento": int(dia_pagamento),
-                                "valor_padrao": float(valor_padrao),
-                                "logo_base64": logo_nova_b64,
-                            }
-                        ).execute()
-                        limpar_cache_empresas()
-                        st.session_state.mostrar_nova_emp = False
-                        st.session_state.form_emp_ver += 1
-                        st.session_state.aviso_sucesso = f"Empresa '{nome.strip()}' cadastrada com sucesso!"
-                        st.rerun()
-                    except Exception as e:
-                        if "logo_base64" in str(e):
-                            st.error("Rode o comando SQL no Supabase para criar a coluna `logo_base64` na tabela `vistorias_empresas`.")
-                        else:
-                            st.error(f"Erro ao salvar empresa: {e}")
+        render_html(
+            f"""
+            <div class="cv-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div style="flex:1;min-width:180px;">
+                        <div>{titulo_emp_html}</div>
+                        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;">
+                            {cat_badge}
+                            <span class="cv-badge-amber">{esc(tipos_label)}</span>
+                        </div>
+                        <div class="cv-card-sub">Resp.: {esc(emp.get('responsavel') or '-')} • {fin_txt}</div>
+                    </div>
+                    <div>{wa_html}</div>
+                </div>
+            </div>
+            """
+        )
+
+        render_html('<span class="marker-drawer marker-hidden"></span>')
+        if st.button("⚙️ Editar / Excluir", key=f"btn_ed_emp_{emp['id']}", use_container_width=True):
+            modal_empresa(emp, nonce=proximo_nonce())
+
+        render_html('<div class="cv-card-sep"></div>')
 
 
 # =========================================================
-# TELA 5: FINANCEIRO (PDF SOB DEMANDA + TRAVA AO ESTORNAR)
+# TELA 5: FINANCEIRO (BOTÃO RECOLHIDO DE PRESTADORES + MODAIS)
 # =========================================================
 def tela_financeiro():
     mostrar_aviso_pendente()
@@ -6393,7 +7125,6 @@ def tela_financeiro():
                 st.session_state.fin_mes, st.session_state.fin_ano = 12, st.session_state.fin_ano - 1
             else:
                 st.session_state.fin_mes -= 1
-            st.session_state.fin_edit_aberto_id = None
             st.session_state.confirmacao_pendente = None
             st.rerun()
     with nav2:
@@ -6405,15 +7136,19 @@ def tela_financeiro():
                 st.session_state.fin_mes, st.session_state.fin_ano = 1, st.session_state.fin_ano + 1
             else:
                 st.session_state.fin_mes += 1
-            st.session_state.fin_edit_aberto_id = None
             st.session_state.confirmacao_pendente = None
             st.rerun()
 
-    vistorias = [v for v in carregar_vistorias(st.session_state.fin_ano, st.session_state.fin_mes) if v.get("status_pagamento") != "Sem Cobrança"]
+    ponto_base = (carregar_perfil().get("ponto_base") or "").strip()
+    vistorias_mes_todas = carregar_vistorias(st.session_state.fin_ano, st.session_state.fin_mes)
+    vistorias = [v for v in vistorias_mes_todas if v.get("status_pagamento") != "Sem Cobrança"]
+
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
     dias_pgto = {e["nome"]: int(e.get("dia_pagamento") or 15) for e in empresas}
+    prestadores = carregar_prestadores()
+    nomes_prestadores = listar_nomes_prestadores(prestadores)
 
     pendentes = [v for v in vistorias if v.get("status_pagamento") != "Recebido"]
     recebidas = [v for v in vistorias if v.get("status_pagamento") == "Recebido"]
@@ -6425,7 +7160,7 @@ def tela_financeiro():
         <div class="cv-hero-purple">
             <div class="cv-hero-label">💼 Total Líquido a Receber</div>
             <div class="cv-hero-value">{fmt_moeda(total_pendente)}</div>
-            <div class="cv-hero-sub">{len(vistorias)} Vistorias Faturáveis • {len(pendentes)} OS Pendentes</div>
+            <div class="cv-hero-sub">{len(vistorias)} Serviços Faturáveis • {len(pendentes)} OS Pendentes</div>
             <div class="cv-pill-row">
                 <span class="cv-pill-light">Pendente: {fmt_moeda(total_pendente)}</span>
                 <span class="cv-pill-green">✓ Já Recebido: {fmt_moeda(total_recebido)}</span>
@@ -6433,6 +7168,19 @@ def tela_financeiro():
         </div>
         """
     )
+
+    # Barra recolhida que abre a janela flutuante de Produção / Repasse por Prestador
+    render_html('<span class="marker-prest-bar marker-hidden"></span>')
+    if st.button("👷 Repasse / Produção por Prestador ▾", key="btn_open_modal_prest_fin", use_container_width=True):
+        modal_producao_prestador(
+            vistorias_mes_todas,
+            prestadores,
+            mapa_empresas,
+            titulo_mes,
+            st.session_state.fin_ano,
+            st.session_state.fin_mes,
+            nonce=proximo_nonce(),
+        )
 
     st.markdown("#### A Receber por Empresa")
     grupos_pend = {}
@@ -6450,7 +7198,6 @@ def tela_financeiro():
             badge_cls = "cv-badge-purple" if dia_p == 15 else "cv-badge-red"
             titulo_emp_html = html_titulo_empresa(emp_nome, mapa_empresas)
             uid_pend = f"pend_{emp_nome}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
-            aberto_p = st.session_state.fin_edit_aberto_id == uid_pend
 
             render_html(
                 f"""
@@ -6462,7 +7209,7 @@ def tela_financeiro():
                         </div>
                         <span style="font-weight:800;font-size:1.12rem;color:var(--text);">{fmt_moeda(soma)}</span>
                     </div>
-                    <div class="cv-card-sub" style="margin-top:6px;">{qtd} vistoria(s) concluída(s) • {fmt_moeda(media)} por OS</div>
+                    <div class="cv-card-sub" style="margin-top:6px;">{qtd} serviço(s) concluído(s) • {fmt_moeda(media)} por OS</div>
                 </div>
                 """
             )
@@ -6474,7 +7221,6 @@ def tela_financeiro():
                 if st.button("✓ Marcar como Recebido", key=f"baixar_{uid_pend}", use_container_width=True):
                     supabase.table("vistorias").update({"status_pagamento": "Recebido", "data_recebimento": hoje_br().isoformat()}).in_("id", [x["id"] for x in lista_os]).execute()
                     limpar_cache_vistorias()
-                    st.session_state.fin_edit_aberto_id = None
                     st.session_state.aviso_sucesso = f"Baixa registrada para {emp_nome}!"
                     st.rerun()
             with col_pdf:
@@ -6496,15 +7242,17 @@ def tela_financeiro():
                             st.rerun()
 
             render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("▲ Fechar edição de OS" if aberto_p else f"⚙️ Editar / Excluir OS ({qtd}) ▾", key=f"toggle_{uid_pend}", use_container_width=True):
-                st.session_state.fin_edit_aberto_id = None if aberto_p else uid_pend
-                st.session_state.confirmacao_pendente = None
-                st.rerun()
-
-            if aberto_p:
-                with st.container(border=True):
-                    for os_item in lista_os:
-                        render_editor_os(os_item, mapa_empresas, nomes_empresas, prefixo_key="fin_pend")
+            if st.button(f"⚙️ Editar / Excluir OS ({qtd})", key=f"modal_pend_{uid_pend}", use_container_width=True):
+                modal_gerenciar_os_empresa(
+                    emp_nome,
+                    lista_os,
+                    mapa_empresas,
+                    nomes_empresas,
+                    nomes_prestadores,
+                    ponto_base,
+                    recebida=False,
+                    nonce=proximo_nonce(),
+                )
 
             render_html('<div class="cv-card-sep"></div>')
 
@@ -6524,7 +7272,6 @@ def tela_financeiro():
             dt_label = fmt_data_curta(max(datas_rec)) if datas_rec else "-"
             titulo_rec_html = html_titulo_empresa(emp_nome, mapa_empresas, titulo_cls="cv-card-green-title")
             uid_rec = f"rec_{emp_nome}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
-            aberto_r = st.session_state.fin_edit_aberto_id == uid_rec
 
             render_html(
                 f"""
@@ -6536,41 +7283,23 @@ def tela_financeiro():
                         </div>
                         <span class="cv-card-green-title">{fmt_moeda(soma)}</span>
                     </div>
-                    <div class="cv-card-green-sub">{qtd} vistoria(s) • {fmt_moeda(media)} por OS</div>
+                    <div class="cv-card-green-sub">{qtd} serviço(s) • {fmt_moeda(media)} por OS</div>
                 </div>
                 """
             )
 
             render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("▲ Fechar gerenciamento" if aberto_r else "⚙️ Gerenciar / Desfazer baixa ▾", key=f"toggle_{uid_rec}", use_container_width=True):
-                st.session_state.fin_edit_aberto_id = None if aberto_r else uid_rec
-                st.session_state.confirmacao_pendente = None
-                st.rerun()
-
-            if aberto_r:
-                with st.container(border=True):
-                    conf_id_est = f"estornar_{uid_rec}"
-                    render_html('<span class="marker-red marker-hidden"></span>')
-                    if st.button(f"↩️ Desfazer baixa de {emp_nome}", key=f"btn_{conf_id_est}", use_container_width=True):
-                        st.session_state.confirmacao_pendente = conf_id_est
-                        st.rerun()
-
-                    if render_caixa_confirmacao(
-                        conf_id_est,
-                        f"⚠️ Deseja realmente desfazer a baixa de {emp_nome}?",
-                        f"{qtd} OS ({fmt_moeda(soma)}) voltarão para o status Pendente.",
-                        rotulo_sim="↩️ Sim, desfazer baixa",
-                        cor_sim="red",
-                    ):
-                        supabase.table("vistorias").update({"status_pagamento": "Pendente", "data_recebimento": None}).in_("id", [x["id"] for x in lista_os]).execute()
-                        limpar_cache_vistorias()
-                        st.session_state.fin_edit_aberto_id = None
-                        st.session_state.aviso_sucesso = f"Baixa de {emp_nome} desfeita."
-                        st.rerun()
-
-                    st.markdown("---")
-                    for os_item in lista_os:
-                        render_editor_os(os_item, mapa_empresas, nomes_empresas, prefixo_key="fin_rec")
+            if st.button("⚙️ Gerenciar / Desfazer baixa", key=f"modal_rec_{uid_rec}", use_container_width=True):
+                modal_gerenciar_os_empresa(
+                    emp_nome,
+                    lista_os,
+                    mapa_empresas,
+                    nomes_empresas,
+                    nomes_prestadores,
+                    ponto_base,
+                    recebida=True,
+                    nonce=proximo_nonce(),
+                )
 
             render_html('<div class="cv-card-sep"></div>')
 
@@ -6593,7 +7322,7 @@ def tela_financeiro():
 
 
 # =========================================================
-# TELA 6: PDF (PDF EM LOTE SOB DEMANDA + BUSCA INTELIGENTE)
+# TELA 6: PDF (FILTRO POR EMPRESA, PRESTADOR E STATUS)
 # =========================================================
 def tela_pdf():
     mostrar_aviso_pendente()
@@ -6601,10 +7330,13 @@ def tela_pdf():
     if not PDF_DISPONIVEL:
         st.warning("Adicione `fpdf2` no seu arquivo `requirements.txt` para habilitar o download de PDFs.")
 
+    ponto_base = (carregar_perfil().get("ponto_base") or "").strip()
     todas = carregar_vistorias()
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
+    prestadores = carregar_prestadores()
+    nomes_prestadores = listar_nomes_prestadores(prestadores)
     mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(carregar_agendamentos(apenas_agendadas=False))
 
     if not todas:
@@ -6613,27 +7345,31 @@ def tela_pdf():
 
     termo_pdf = st.text_input(
         "Pesquisar PDF",
-        placeholder="🔍 Pesquisar veículo, placa, cliente ou nº da OS...",
+        placeholder="🔍 Pesquisar veículo, placa, cliente, prestador ou nº da OS...",
         label_visibility="collapsed",
         key="busca_pdf_inteligente",
     ).strip()
 
     empresas_unicas = ["Todas"] + sorted({v["empresa_nome"] for v in todas})
-    f1, f2 = st.columns(2)
+    prest_unicos = ["Todos"] + sorted({(v.get("prestador_nome") or PRESTADOR_PADRAO).strip() for v in todas})
+    f1, f2, f3 = st.columns(3)
     with f1:
         f_emp = st.selectbox("Empresa", empresas_unicas)
     with f2:
+        f_prest = st.selectbox("Prestador", prest_unicos)
+    with f3:
         f_status = st.selectbox("Status", ["Todos", "Pendente", "Recebido", "Sem Cobrança"])
 
     filtradas = [
         v for v in todas
         if (f_emp == "Todas" or v["empresa_nome"] == f_emp)
+        and (f_prest == "Todos" or (v.get("prestador_nome") or PRESTADOR_PADRAO).strip() == f_prest)
         and (f_status == "Todos" or v.get("status_pagamento") == f_status)
         and corresponde_busca(v, termo_pdf)
     ]
 
     if PDF_DISPONIVEL and filtradas:
-        chave_lote_pdf = f"pdf_tab_{f_emp}_{f_status}_{len(filtradas)}_{termo_pdf}"
+        chave_lote_pdf = f"pdf_tab_{f_emp}_{f_prest}_{f_status}_{len(filtradas)}_{termo_pdf}"
         if chave_lote_pdf in st.session_state.pdfs_lote_prontos:
             st.download_button(
                 f"⬇️ Baixar PDF em Lote ({len(filtradas)} OS)",
@@ -6645,7 +7381,8 @@ def tela_pdf():
             )
         else:
             if st.button(f"📥 Gerar PDF em Lote ({len(filtradas)} OS)", key=f"gen_{chave_lote_pdf}", type="primary", use_container_width=True):
-                st.session_state.pdfs_lote_prontos[chave_lote_pdf] = gerar_pdf_lote(filtradas, "Relatório Filtrado", f_emp)
+                rot_emp = f"{f_emp} ({f_prest})" if f_prest != "Todos" else f_emp
+                st.session_state.pdfs_lote_prontos[chave_lote_pdf] = gerar_pdf_lote(filtradas, "Relatório Filtrado", rot_emp)
                 st.rerun()
 
     render_html(f'<div class="cv-day-summary-slim">📄 Relatórios em PDF • {len(filtradas)} registro(s)</div>')
@@ -6655,77 +7392,16 @@ def tela_pdf():
         return
 
     for v in filtradas:
-        st_pg = v.get("status_pagamento", "Pendente")
-        badge = "cv-badge-green" if st_pg == "Recebido" else ("cv-badge-amber" if st_pg == "Sem Cobrança" else "cv-badge-purple")
-        val_str = "Sem cobrança" if st_pg == "Sem Cobrança" else fmt_moeda(v.get("valor", 0))
-        cli_txt = f"👤 {esc(v['cliente_nome'])} • " if v.get("cliente_nome") else ""
-        emp_inline = html_empresa_inline(v["empresa_nome"], mapa_empresas)
-        end_txt = f"<div class='cv-card-sub'>📍 {esc(v['endereco'])}</div>" if v.get("endereco") else ""
-        aberto = st.session_state.pdf_card_aberto_id == v["id"]
-
-        oferta_html = ""
-        if eh_servico_vistoria(v, mapa_empresas):
-            tel_cli = buscar_whatsapp_os(v, mapa_wa_id, mapa_wa_placa)
-            msg_oferta = mensagem_oferta_rastreador(v.get("cliente_nome", ""), v.get("veiculo", ""), v.get("placa", ""), v.get("data_vistoria", ""))
-            wa_oferta_url = link_whatsapp_com_fallback(tel_cli, msg_oferta)
-            oferta_html = f'<div class="cv-card-links-row"><a class="wa-btn-wide" href="{wa_oferta_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a></div>'
-
-        render_html(
-            f"""
-            <div class="cv-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                    <span class="cv-card-title">OS #{v['id']} • {esc(v['veiculo'])} ({esc(v['placa'])})</span>
-                    <span class="{badge}">{esc(st_pg)}</span>
-                </div>
-                <div class="cv-card-sub">
-                    {cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} •
-                    <strong style="color:var(--text);">{val_str}</strong>
-                </div>
-                {end_txt}
-                {oferta_html}
-            </div>
-            """
+        _render_card_os_concluida(
+            v,
+            mapa_empresas,
+            nomes_empresas,
+            nomes_prestadores,
+            ponto_base,
+            prefixo="pdf_tab",
+            mapa_wa_id=mapa_wa_id,
+            mapa_wa_placa=mapa_wa_placa,
         )
-
-        render_html('<span class="marker-drawer marker-hidden"></span>')
-        if st.button("▲ Fechar detalhes" if aberto else "📄 Ver foto / PDF / Editar ▾", key=f"toggle_pdf_card_{v['id']}", use_container_width=True):
-            st.session_state.pdf_card_aberto_id = None if aberto else v["id"]
-            st.session_state.confirmacao_pendente = None
-            st.rerun()
-
-        if aberto:
-            with st.container(border=True):
-                if v.get("cliente_nome"):
-                    st.write(f"**Cliente:** {v['cliente_nome']}")
-
-                p_col1, p_col2 = st.columns(2)
-                chave_foto = f"pdf_{v['id']}"
-                with p_col1:
-                    render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                    if chave_foto in st.session_state.fotos_abertas:
-                        foto_b64 = carregar_foto_os(v["id"])
-                        if foto_b64:
-                            st.image(base64_para_bytes(foto_b64), width=240)
-                        else:
-                            st.caption("Sem foto anexada.")
-                    else:
-                        if st.button("📷 Ver foto anexada", key=f"ver_foto_{chave_foto}", use_container_width=True):
-                            st.session_state.fotos_abertas.add(chave_foto)
-                            st.rerun()
-
-                with p_col2:
-                    if PDF_DISPONIVEL:
-                        if v["id"] in st.session_state.pdfs_prontos:
-                            st.download_button("⬇️ Baixar PDF Individual", data=st.session_state.pdfs_prontos[v["id"]], file_name=f"OS_{v['id']}_{v['placa']}.pdf", mime="application/pdf", key=f"dl_pdf_ind_{v['id']}", type="primary", use_container_width=True)
-                        else:
-                            if st.button("📄 Gerar PDF Individual", key=f"gen_pdf_ind_{v['id']}", type="primary", use_container_width=True):
-                                st.session_state.pdfs_prontos[v["id"]] = gerar_pdf_individual(v, carregar_foto_os(v["id"]))
-                                st.rerun()
-
-                st.markdown("---")
-                render_editor_os(v, mapa_empresas, nomes_empresas, prefixo_key="pdf_tab")
-
-        render_html('<div class="cv-card-sep"></div>')
 
 
 # =========================================================
