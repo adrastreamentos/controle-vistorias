@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import secrets as py_secrets
 import tempfile
 import time as time_mod
 import unicodedata
@@ -64,6 +65,7 @@ LOGIN_SENHA = "55496449100084"
 SESSAO_TIMEOUT_SEGUNDOS = 3600  # 1 hora de inatividade
 
 CATEGORIAS_EMPRESA = ["Vistoria", "Rastreamento", "Ambos"]
+TIPOS_AMBOS_EXTRAS = ["Instalação + Vistoria"]
 TIPOS_VISTORIA_OPCOES = ["Cautelar", "Sinistro", "Seguro", "Outra"]
 TIPOS_RASTREAMENTO_OPCOES = ["Instalação", "Manutenção", "Retirada"]
 VALORES_PADRAO_RASTREAMENTO = {
@@ -136,33 +138,75 @@ def esc(texto) -> str:
 
 
 # =========================================================
-# CONTROLE DE SESSÃO PERSISTENTE (1 HORA DE INATIVIDADE)
+# HASH DE SENHA (PRESTADORES) E CONTROLE DE SESSÃO (1 HORA)
 # =========================================================
+def hash_senha(senha: str) -> str:
+    salt = py_secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", str(senha).encode("utf-8"), bytes.fromhex(salt), 120_000)
+    return f"pbkdf2${salt}${dk.hex()}"
+
+
+def verificar_senha(senha_digitada: str, senha_armazenada: str) -> bool:
+    if not senha_armazenada or not senha_digitada:
+        return False
+    arm = str(senha_armazenada).strip()
+    if arm.startswith("pbkdf2$"):
+        partes = arm.split("$")
+        if len(partes) != 3:
+            return False
+        _, salt_hex, hash_hex = partes
+        try:
+            dk = hashlib.pbkdf2_hmac("sha256", str(senha_digitada).encode("utf-8"), bytes.fromhex(salt_hex), 120_000)
+            return hmac.compare_digest(dk.hex(), hash_hex)
+        except Exception:
+            return False
+    return hmac.compare_digest(str(senha_digitada), arm)
+
+
 def _chave_assinatura() -> bytes:
     segredo_extra = str(st.secrets.get("SUPABASE_KEY", "ad-vistoria-key"))
     return f"{LOGIN_SENHA}:{segredo_extra}".encode("utf-8")
 
 
-def _criar_token_sessao() -> str:
+def _criar_token_sessao(perfil: str = "admin", prest_id=None) -> str:
     exp = int(time_mod.time()) + SESSAO_TIMEOUT_SEGUNDOS
-    msg = f"{LOGIN_USUARIO}|{exp}".encode("utf-8")
+    pid = str(int(prest_id)) if (perfil == "prestador" and prest_id is not None) else "0"
+    role_code = "p" if perfil == "prestador" else "a"
+    msg = f"{role_code}|{pid}|{exp}".encode("utf-8")
     sig = hmac.new(_chave_assinatura(), msg, hashlib.sha256).hexdigest()[:24]
-    return f"{exp}.{sig}"
+    return f"{exp}.{role_code}.{pid}.{sig}"
 
 
 def _validar_token_sessao(token: str):
+    """Retorna (valido, exp, perfil_acesso, prest_id_ou_None)."""
     if not token or "." not in str(token):
-        return False, 0
+        return False, 0, "admin", None
+    partes = str(token).split(".")
     try:
-        exp_str, sig = str(token).split(".", 1)
-        exp = int(exp_str)
-        if exp <= int(time_mod.time()):
-            return False, exp
-        msg = f"{LOGIN_USUARIO}|{exp}".encode("utf-8")
-        esperada = hmac.new(_chave_assinatura(), msg, hashlib.sha256).hexdigest()[:24]
-        return hmac.compare_digest(sig, esperada), exp
+        if len(partes) == 4:
+            exp_str, role_code, pid_str, sig = partes
+            exp = int(exp_str)
+            if exp <= int(time_mod.time()) or role_code not in ("a", "p"):
+                return False, exp, "admin", None
+            msg = f"{role_code}|{pid_str}|{exp}".encode("utf-8")
+            esperada = hmac.new(_chave_assinatura(), msg, hashlib.sha256).hexdigest()[:24]
+            if not hmac.compare_digest(sig, esperada):
+                return False, exp, "admin", None
+            if role_code == "p":
+                return True, exp, "prestador", int(pid_str)
+            return True, exp, "admin", None
+        elif len(partes) == 2:
+            # Compatibilidade com tokens antigos de ADM
+            exp_str, sig = partes
+            exp = int(exp_str)
+            if exp <= int(time_mod.time()):
+                return False, exp, "admin", None
+            msg = f"{LOGIN_USUARIO}|{exp}".encode("utf-8")
+            esperada = hmac.new(_chave_assinatura(), msg, hashlib.sha256).hexdigest()[:24]
+            return hmac.compare_digest(sig, esperada), exp, "admin", None
     except Exception:
-        return False, 0
+        return False, 0, "admin", None
+    return False, 0, "admin", None
 
 
 def _ler_token_url():
@@ -190,45 +234,14 @@ def _limpar_token_url():
         pass
 
 
-def sincronizar_sessao():
-    """Mantém o login ativo por até 1 hora de inatividade mesmo ao sair e voltar no celular."""
-    agora = int(time_mod.time())
-    token_url = _ler_token_url()
-
-    if st.session_state.autenticado:
-        ultimo = st.session_state.get("ultimo_acesso", agora)
-        if agora - ultimo > SESSAO_TIMEOUT_SEGUNDOS:
-            st.session_state.autenticado = False
-            fechar_paineis_abertos()
-            st.session_state.aviso_expirado = True
-            _limpar_token_url()
-            return
-
-        st.session_state.ultimo_acesso = agora
-        if st.session_state.get("manter_conectado", True):
-            valido, exp_atual = _validar_token_sessao(token_url)
-            if (not valido) or (exp_atual - agora < SESSAO_TIMEOUT_SEGUNDOS - 300):
-                _definir_token_url(_criar_token_sessao())
-    else:
-        if token_url:
-            valido, exp_atual = _validar_token_sessao(token_url)
-            if valido:
-                st.session_state.autenticado = True
-                st.session_state.manter_conectado = True
-                st.session_state.ultimo_acesso = agora
-                st.session_state.aviso_expirado = False
-                if exp_atual - agora < SESSAO_TIMEOUT_SEGUNDOS - 300:
-                    _definir_token_url(_criar_token_sessao())
-            else:
-                _limpar_token_url()
-                st.session_state.aviso_expirado = True
-
-
 # =========================================================
 # ESTADO INICIAL DA SESSÃO
 # =========================================================
 DEFAULTS_SESSAO = {
     "autenticado": False,
+    "perfil_acesso": "admin",  # "admin" ou "prestador"
+    "prestador_logado_id": None,
+    "prestador_logado_nome": PRESTADOR_PADRAO,
     "manter_conectado": True,
     "ultimo_acesso": int(time_mod.time()),
     "aviso_expirado": False,
@@ -239,6 +252,7 @@ DEFAULTS_SESSAO = {
     "emp_subaba": "Empresas",
     "fin_mes": hoje_br().month,
     "fin_ano": hoje_br().year,
+    "fin_filtro_prest": "Todos",
     "agenda_filtro": "Hoje",
     "cal_mes": hoje_br().month,
     "cal_ano": hoje_br().year,
@@ -269,6 +283,10 @@ for _k, _v in DEFAULTS_SESSAO.items():
         st.session_state[_k] = _v
 
 
+def eh_modo_prestador() -> bool:
+    return st.session_state.get("perfil_acesso") == "prestador"
+
+
 def fechar_paineis_abertos():
     st.session_state.confirmacao_pendente = None
 
@@ -277,6 +295,16 @@ def proximo_nonce() -> int:
     st.session_state.modal_nonce = int(st.session_state.get("modal_nonce", 0)) + 1
     st.session_state.confirmacao_pendente = None
     return st.session_state.modal_nonce
+
+
+def encerrar_sessao():
+    st.session_state.autenticado = False
+    st.session_state.perfil_acesso = "admin"
+    st.session_state.prestador_logado_id = None
+    st.session_state.prestador_logado_nome = PRESTADOR_PADRAO
+    st.session_state.pagina = "Agenda"
+    fechar_paineis_abertos()
+    _limpar_token_url()
 
 
 # =========================================================
@@ -499,7 +527,6 @@ def _gerar_css_tema(modo: str) -> str:
             padding-bottom: 6.5rem !important;
         }}
 
-        /* MODAIS FLUTUANTES (@st.dialog) NO TEMA METÁLICO */
         div[role="dialog"],
         [data-testid="stDialog"] div[role="dialog"] {{
             background: var(--surface-grad) !important;
@@ -626,7 +653,7 @@ def _gerar_css_tema(modo: str) -> str:
             display: none !important;
         }}
 
-        /* TOPO METÁLICO EXECUTIVO EM LINHA ÚNICA (MARCA + BOLINHA + SAIR) */
+        /* TOPO METÁLICO EXECUTIVO EM LINHA ÚNICA */
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) {{
             display: flex !important;
             flex-direction: row !important;
@@ -838,25 +865,6 @@ def _gerar_css_tema(modo: str) -> str:
         div.element-container:has(.marker-pill-pulse) + div.element-container button p {{
             color: #FFFFFF !important;
             font-weight: 800 !important;
-        }}
-
-        /* BARRA RECOLHIDA DE PRESTADORES NO FINANCEIRO */
-        div[data-testid="stElementContainer"]:has(.marker-prest-bar) + div[data-testid="stElementContainer"] button,
-        div.element-container:has(.marker-prest-bar) + div.element-container button {{
-            background: var(--surface-grad) !important;
-            border: 1.5px solid var(--purple-soft-border) !important;
-            border-left: 5px solid var(--purple) !important;
-            color: var(--purple-soft-text) !important;
-            border-radius: 13px !important;
-            min-height: 44px !important;
-            font-weight: 800 !important;
-            box-shadow: var(--shadow) !important;
-            margin-bottom: 8px !important;
-        }}
-        div[data-testid="stElementContainer"]:has(.marker-prest-bar) + div[data-testid="stElementContainer"] button p,
-        div.element-container:has(.marker-prest-bar) + div.element-container button p {{
-            color: var(--purple-soft-text) !important;
-            font-size: 0.90rem !important;
         }}
 
         /* LINHA COMPACTA: + NOVO AGENDAMENTO | SYNC GOOGLE */
@@ -1271,9 +1279,11 @@ def _gerar_css_tema(modo: str) -> str:
         .cv-prest-summary-box {{
             background: var(--purple-soft-bg);
             border: 1px solid var(--purple-soft-border);
+            border-left: 5px solid var(--purple);
             border-radius: 14px;
             padding: 12px 14px;
             margin: 8px 0 10px 0;
+            box-shadow: var(--shadow);
         }}
         .cv-prest-summary-val {{
             font-size: 1.55rem;
@@ -1561,11 +1571,31 @@ def _gerar_css_tema(modo: str) -> str:
             display: inline-block;
             box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30);
         }}
+        .cv-badge-combo {{
+            background: var(--hero-cta-grad);
+            color: #FFFFFF;
+            font-weight: 800;
+            font-size: 0.74rem;
+            padding: 3px 10px;
+            border-radius: 999px;
+            display: inline-block;
+            box-shadow: 0 2px 8px rgba(176, 16, 68, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.30);
+        }}
         .cv-badge-prest {{
             background: var(--surface-soft);
             color: var(--text);
             border: 1px solid var(--border);
             font-weight: 700;
+            font-size: 0.73rem;
+            padding: 2px 9px;
+            border-radius: 999px;
+            display: inline-block;
+        }}
+        .cv-badge-transf {{
+            background: var(--green-badge-bg);
+            color: var(--green-badge-text);
+            border: 1px solid var(--green-card-border);
+            font-weight: 800;
             font-size: 0.73rem;
             padding: 2px 9px;
             border-radius: 999px;
@@ -1956,7 +1986,7 @@ def _gerar_css_tema(modo: str) -> str:
 
         .brand-bar {{
             font-weight: 800;
-            font-size: 1.16rem;
+            font-size: 1.12rem;
             color: #FFFFFF !important;
             letter-spacing: -0.2px;
             white-space: nowrap;
@@ -1979,7 +2009,7 @@ aplicar_tema(st.session_state.tema)
 
 
 # =========================================================
-# CONEXÃO SUPABASE E FUNÇÕES AUXILIARES
+# CONEXÃO SUPABASE, SESSÃO E FUNÇÕES AUXILIARES
 # =========================================================
 @st.cache_resource
 def get_supabase() -> Client:
@@ -1998,6 +2028,75 @@ def get_geo_store() -> dict:
 
 supabase = get_supabase()
 GEO_STORE = get_geo_store()
+
+
+def sincronizar_sessao():
+    """Mantém o login ativo (ADM ou Prestador) por até 1 hora de inatividade."""
+    agora = int(time_mod.time())
+    token_url = _ler_token_url()
+
+    if st.session_state.autenticado:
+        ultimo = st.session_state.get("ultimo_acesso", agora)
+        if agora - ultimo > SESSAO_TIMEOUT_SEGUNDOS:
+            encerrar_sessao()
+            st.session_state.aviso_expirado = True
+            return
+
+        st.session_state.ultimo_acesso = agora
+        if st.session_state.get("manter_conectado", True):
+            valido, exp_atual, perfil_tok, pid_tok = _validar_token_sessao(token_url)
+            perfil_atual = st.session_state.get("perfil_acesso", "admin")
+            pid_atual = st.session_state.get("prestador_logado_id")
+            if (
+                (not valido)
+                or (perfil_tok != perfil_atual)
+                or (perfil_atual == "prestador" and pid_tok != pid_atual)
+                or (exp_atual - agora < SESSAO_TIMEOUT_SEGUNDOS - 300)
+            ):
+                _definir_token_url(_criar_token_sessao(perfil_atual, pid_atual))
+    else:
+        if token_url:
+            valido, exp_atual, perfil_tok, pid_tok = _validar_token_sessao(token_url)
+            if valido:
+                if perfil_tok == "prestador" and pid_tok:
+                    try:
+                        res_p = (
+                            supabase.table("vistorias_prestadores")
+                            .select("id, nome, ativo")
+                            .eq("id", pid_tok)
+                            .limit(1)
+                            .execute()
+                        )
+                        if res_p.data and res_p.data[0].get("ativo") is not False:
+                            st.session_state.autenticado = True
+                            st.session_state.perfil_acesso = "prestador"
+                            st.session_state.prestador_logado_id = res_p.data[0]["id"]
+                            st.session_state.prestador_logado_nome = (res_p.data[0].get("nome") or "").strip()
+                            st.session_state.manter_conectado = True
+                            st.session_state.ultimo_acesso = agora
+                            st.session_state.aviso_expirado = False
+                            if st.session_state.pagina not in ("Agenda", "Ordem de Serviço", "Perfil"):
+                                st.session_state.pagina = "Agenda"
+                            if exp_atual - agora < SESSAO_TIMEOUT_SEGUNDOS - 300:
+                                _definir_token_url(_criar_token_sessao("prestador", pid_tok))
+                            return
+                    except Exception:
+                        pass
+                    _limpar_token_url()
+                    st.session_state.aviso_expirado = True
+                else:
+                    st.session_state.autenticado = True
+                    st.session_state.perfil_acesso = "admin"
+                    st.session_state.prestador_logado_id = None
+                    st.session_state.prestador_logado_nome = PRESTADOR_PADRAO
+                    st.session_state.manter_conectado = True
+                    st.session_state.ultimo_acesso = agora
+                    st.session_state.aviso_expirado = False
+                    if exp_atual - agora < SESSAO_TIMEOUT_SEGUNDOS - 300:
+                        _definir_token_url(_criar_token_sessao("admin", None))
+            else:
+                _limpar_token_url()
+                st.session_state.aviso_expirado = True
 
 
 def fmt_moeda(valor: float) -> str:
@@ -2073,11 +2172,24 @@ def agendamento_ativo(ag: dict) -> bool:
     return ag.get("status") in STATUS_ATIVOS
 
 
+def eh_servico_combinado(tipo_serv: str) -> bool:
+    t = str(tipo_serv or "").lower()
+    return ("instala" in t) and ("vistoria" in t)
+
+
+def eh_vistoria_com_modalidade(tipo_serv: str) -> bool:
+    t = str(tipo_serv or "").strip()
+    return (t in TIPOS_VISTORIA_OPCOES) or ("vistoria" in t.lower())
+
+
 def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> float:
-    """Retorna 0,00 se a empresa for sem controle financeiro; R$ 50/30/30 para Rastreamento; ou valor padrão de Vistoria."""
+    """Retorna 0,00 se a empresa for sem controle financeiro; R$ 50/30/30 para Rastreamento; ou valor padrão da empresa."""
     if (emp_obj or {}).get("sem_financeiro"):
         return 0.0
     emp_nome = str((emp_obj or {}).get("nome") or "").lower()
+    if eh_servico_combinado(tipo_serv):
+        val_emp = float((emp_obj or {}).get("valor_padrao") or 0.0)
+        return val_emp if val_emp > 0 else 50.0
     if categoria_emp == "Rastreamento" or "ad rastreamento" in emp_nome or tipo_serv in VALORES_PADRAO_RASTREAMENTO:
         for k, v in VALORES_PADRAO_RASTREAMENTO.items():
             if k.lower() in str(tipo_serv or "").lower():
@@ -2213,7 +2325,7 @@ def agendamento_esta_atrasado(ag: dict) -> bool:
 
 def opcoes_por_categoria(categoria: str) -> list:
     if categoria == "Ambos":
-        return TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES
+        return TIPOS_AMBOS_EXTRAS + TIPOS_RASTREAMENTO_OPCOES + TIPOS_VISTORIA_OPCOES
     return TIPOS_RASTREAMENTO_OPCOES if categoria == "Rastreamento" else TIPOS_VISTORIA_OPCOES
 
 
@@ -2228,6 +2340,8 @@ def parse_tipos_empresa(texto: str, categoria: str = "Vistoria") -> list:
 def extrair_servico_os(texto: str, categoria: str = "Vistoria") -> str:
     validas = opcoes_por_categoria(categoria)
     t = str(texto or "")
+    if eh_servico_combinado(t):
+        return "Instalação + Vistoria"
     for op in validas:
         if op.lower() in t.lower():
             return op
@@ -2267,6 +2381,8 @@ def corresponde_busca(reg: dict, termo: str) -> bool:
 
 def descrever_servico_whatsapp(categoria_emp: str, tipo_serv_ag: str) -> str:
     t = str(tipo_serv_ag or "").strip().lower()
+    if ("instala" in t) and ("vistoria" in t):
+        return "de instalação e vistoria"
     if "instala" in t:
         return "de instalação"
     if "retirad" in t:
@@ -2399,6 +2515,27 @@ def mensagem_oferta_rastreador(nome_cli: str, veiculo: str, placa: str, data_iso
     )
 
 
+def mensagem_transferencia_prestador(nome_prest: str, ag: dict) -> str:
+    saud = f"Olá {nome_prest}, tudo bem?" if nome_prest else "Olá, tudo bem?"
+    veic = (ag.get("veiculo") or "Veículo").strip()
+    placa = (ag.get("placa") or "").strip().upper()
+    vp = f"{veic} ({placa})" if placa else veic
+    linhas = [
+        f"{saud} Transferi uma nova OS para você no aplicativo:",
+        f"• Data/Hora: {fmt_data_br(ag.get('data_agendamento'))} às {normalizar_hora(ag.get('hora_agendamento'))}",
+        f"• Empresa: {ag.get('empresa_nome') or '-'}",
+        f"• Serviço: {ag.get('tipo_servico') or '-'}",
+        f"• Veículo: {vp}",
+        f"• Cliente: {ag.get('cliente_nome') or '-'} ({ag.get('cliente_whatsapp') or '-'})",
+    ]
+    if (ag.get("endereco") or "").strip():
+        linhas.append(f"• Endereço: {ag.get('endereco').strip()}")
+    if (ag.get("observacao") or "").strip():
+        linhas.append(f"• Obs.: {ag.get('observacao').strip()}")
+    linhas.append("\nJá está disponível na sua Agenda do app para contato, rota e finalização.")
+    return "\n".join(linhas)
+
+
 def mapear_whatsapps_agendamentos(todos_ags: list):
     por_id = {}
     por_placa = {}
@@ -2521,7 +2658,7 @@ def mostrar_aviso_pendente():
         render_html(
             f"""
             <div class="{card_cls}">
-                <div class="{title_cls}">{esc(acao_wa.get('titulo', 'Enviar aviso ao cliente'))}</div>
+                <div class="{title_cls}">{esc(acao_wa.get('titulo', 'Enviar aviso no WhatsApp'))}</div>
                 <div class="{sub_cls}">{esc(acao_wa.get('subtitulo', ''))}</div>
                 <div class="cv-card-links-row">
                     <a class="wa-btn-wide" href="{acao_wa.get('url', '')}" target="_blank">{esc(acao_wa.get('rotulo', '💬 Enviar no WhatsApp'))}</a>
@@ -2733,10 +2870,13 @@ def _parse_evento_google(ev: dict, mapa_empresas: dict = None) -> dict:
     base_deteccao = f"{titulo_ev} {serv_rot} {texto_util}".lower()
 
     serv_final = ""
-    for op in TIPOS_RASTREAMENTO_OPCOES + TIPOS_VISTORIA_OPCOES:
-        if op.lower() in (serv_rot or "").lower():
-            serv_final = op
-            break
+    if ("instala" in base_deteccao) and ("vistoria" in base_deteccao):
+        serv_final = "Instalação + Vistoria"
+    if not serv_final:
+        for op in TIPOS_RASTREAMENTO_OPCOES + TIPOS_VISTORIA_OPCOES:
+            if op.lower() in (serv_rot or "").lower():
+                serv_final = op
+                break
     if not serv_final:
         if "instala" in base_deteccao:
             serv_final = "Instalação"
@@ -3016,7 +3156,7 @@ def _resolver_cep_viacep(texto: str) -> str:
     try:
         req = urllib.request.Request(
             f"https://viacep.com.br/ws/{cep}/json/",
-            headers={"User-Agent": "ControleDeVistoriasAD/6.0"},
+            headers={"User-Agent": "ControleDeVistoriasAD/7.0"},
         )
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             d = json.loads(resp.read().decode("utf-8"))
@@ -3039,7 +3179,7 @@ def _buscar_photon_lista(query: str, bias_coord=None, limit: int = 5) -> list:
         params["lat"] = f"{bias_coord[0]:.5f}"
         params["lon"] = f"{bias_coord[1]:.5f}"
     url = f"https://photon.komoot.io/api/?{urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/6.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/7.0"})
     achados = []
     try:
         with urllib.request.urlopen(req, timeout=2.5) as resp:
@@ -3084,7 +3224,7 @@ def _buscar_nominatim_lista(query: str, limit: int = 5) -> list:
     )
     url = f"https://nominatim.openstreetmap.org/search?{params}"
     req = urllib.request.Request(
-        url, headers={"User-Agent": "ControleDeVistoriasAD/6.0 (adrastreamentos@gmail.com)"}
+        url, headers={"User-Agent": "ControleDeVistoriasAD/7.0 (adrastreamentos@gmail.com)"}
     )
     achados = []
     try:
@@ -3116,7 +3256,6 @@ def _buscar_nominatim_lista(query: str, limit: int = 5) -> list:
 
 
 def _buscar_google_places_se_configurado(query: str) -> list:
-    """Usa Google Maps automaticamente apenas se GOOGLE_MAPS_API_KEY existir nos Secrets."""
     api_key = str(st.secrets.get("GOOGLE_MAPS_API_KEY", "") or "").strip()
     if not api_key or len(query.strip()) < 3:
         return []
@@ -3145,7 +3284,6 @@ def _buscar_google_places_se_configurado(query: str) -> list:
 
 
 def buscar_sugestoes_endereco(texto_end: str, cep_str: str = "", ponto_base: str = "") -> tuple:
-    """Retorna (lista_enderecos, via_cep_direto). Prioriza ViaCEP quando há CEP e busca gratuita de ruas no RN."""
     cep_limpo = re.sub(r"\D", "", str(cep_str or ""))
     if not cep_limpo:
         m_cep = re.search(r"\b(\d{5})-?(\d{3})\b", str(texto_end or ""))
@@ -3184,7 +3322,7 @@ def _buscar_photon(query: str, bias_coord=None):
         params["lat"] = f"{bias_coord[0]:.5f}"
         params["lon"] = f"{bias_coord[1]:.5f}"
     url = f"https://photon.komoot.io/api/?{urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/6.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/7.0"})
     try:
         with urllib.request.urlopen(req, timeout=1.4) as resp:
             dados = json.loads(resp.read().decode("utf-8"))
@@ -3201,7 +3339,7 @@ def _buscar_nominatim(query: str):
     params = urlencode({"q": query, "format": "json", "limit": 1, "countrycodes": "br"})
     url = f"https://nominatim.openstreetmap.org/search?{params}"
     req = urllib.request.Request(
-        url, headers={"User-Agent": "ControleDeVistoriasAD/6.0 (adrastreamentos@gmail.com)"}
+        url, headers={"User-Agent": "ControleDeVistoriasAD/7.0 (adrastreamentos@gmail.com)"}
     )
     try:
         with urllib.request.urlopen(req, timeout=1.5) as resp:
@@ -3278,7 +3416,7 @@ def calcular_distancia_rota(origem_end: str, destino_end: str, c_orig_pre=None):
     lat1, lon1 = c_orig
     lat2, lon2 = c_dest
     url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=false"
-    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/6.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ControleDeVistoriasAD/7.0"})
     try:
         with urllib.request.urlopen(req, timeout=1.4) as resp:
             dados = json.loads(resp.read().decode("utf-8"))
@@ -3504,6 +3642,9 @@ def carregar_prestadores():
                 "tipo_repasse": "Fixo",
                 "valor_repasse": 0.0,
                 "ativo": True,
+                "usuario": "",
+                "senha_hash": "",
+                "ponto_base": "",
             },
         )
     else:
@@ -3523,6 +3664,46 @@ def listar_nomes_prestadores(prestadores: list = None, incluir_inativos: bool = 
     if PRESTADOR_PADRAO not in nomes:
         nomes.insert(0, PRESTADOR_PADRAO)
     return nomes
+
+
+def listar_prestadores_externos_ativos(prestadores: list = None) -> list:
+    lista = prestadores if prestadores is not None else carregar_prestadores()
+    return [
+        p for p in lista
+        if (p.get("ativo") is not False)
+        and (p.get("nome") or "").strip()
+        and (p.get("nome") or "").strip().lower() != PRESTADOR_PADRAO.lower()
+    ]
+
+
+def obter_prestador_por_id(prest_id, prestadores: list = None):
+    if prest_id is None:
+        return None
+    lista = prestadores if prestadores is not None else carregar_prestadores()
+    for p in lista:
+        if p.get("id") == prest_id:
+            return p
+    return None
+
+
+def obter_prestador_por_nome(nome: str, prestadores: list = None):
+    alvo = str(nome or "").strip().lower()
+    if not alvo:
+        return None
+    lista = prestadores if prestadores is not None else carregar_prestadores()
+    for p in lista:
+        if (p.get("nome") or "").strip().lower() == alvo:
+            return p
+    return None
+
+
+def obter_ponto_base_ativo(prestadores: list = None) -> str:
+    if eh_modo_prestador():
+        p = obter_prestador_por_id(st.session_state.get("prestador_logado_id"), prestadores)
+        if p and (p.get("ponto_base") or "").strip():
+            return (p.get("ponto_base") or "").strip()
+        return ""
+    return (carregar_perfil().get("ponto_base") or "").strip()
 
 
 def calcular_repasse_os(valor_os: float, prest_obj: dict) -> float:
@@ -3630,7 +3811,6 @@ def render_caixa_confirmacao(
     rotulo_sim: str = "✅ Sim, confirmar",
     cor_sim: str = "green",
 ) -> bool:
-    """Mostra caixa de confirmação inline (funciona na tela normal e dentro de @st.dialog sem fechar o modal)."""
     if st.session_state.get("confirmacao_pendente") != conf_id:
         return False
 
@@ -3774,7 +3954,7 @@ def gerar_pdf_lote_cached(vistorias_json: str, titulo_periodo: str, empresa_filt
     pdf.cell(0, 8, limpar_latin1("CONTROLE DE VISTORIAS - RELATÓRIO EM LOTE"), ln=True)
     pdf.set_font("Helvetica", "", 10)
     pdf.set_x(12)
-    pdf.cell(0, 6, limpar_latin1(f"Período: {titulo_periodo} | Empresa: {empresa_filtro}"), ln=True)
+    pdf.cell(0, 6, limpar_latin1(f"Período: {titulo_periodo} | Filtro: {empresa_filtro}"), ln=True)
 
     pdf.set_text_color(31, 41, 55)
     pdf.ln(12)
@@ -3920,7 +4100,7 @@ def gerar_pdf_prestador(vistorias: list, prest_obj: dict, titulo_periodo: str) -
 
 
 # =========================================================
-# JANELAS FLUTUANTES (@st.dialog) — AGENDAMENTOS E OS
+# JANELAS FLUTUANTES (@st.dialog) — AGENDAMENTO, TRANSFERÊNCIA E OS
 # =========================================================
 @st.dialog("📅 Novo Agendamento")
 def modal_novo_agendamento(
@@ -3939,7 +4119,9 @@ def modal_novo_agendamento(
         emp_obj = mapa_empresas.get(empresa_sel, {})
         cat_emp = emp_obj.get("categoria_servico") or "Vistoria"
         opcoes_serv = parse_tipos_empresa(emp_obj.get("tipo_vistoria"), cat_emp)
-        if len(opcoes_serv) == 1:
+        if cat_emp == "Ambos" and "Instalação + Vistoria" not in opcoes_serv:
+            opcoes_serv = ["Instalação + Vistoria"] + opcoes_serv
+        elif len(opcoes_serv) == 1:
             opcoes_serv = opcoes_por_categoria(cat_emp)
     else:
         empresa_sel = st.text_input("Empresa", key=f"m_ag_emp_txt_{nonce}")
@@ -3987,11 +4169,7 @@ def modal_novo_agendamento(
     ch_sel, ch_add = st.columns([4.0, 0.7])
     with ch_sel:
         render_html('<span class="cv-hora-row-marker marker-hidden"></span>')
-        hora_sel_op = st.selectbox(
-            "Horário Disponível",
-            opcoes_hora_n,
-            key=hsel_key_n,
-        )
+        hora_sel_op = st.selectbox("Horário Disponível", opcoes_hora_n, key=hsel_key_n)
     with ch_add:
         st.button(
             "➕",
@@ -4013,7 +4191,6 @@ def modal_novo_agendamento(
     else:
         hora_escolhida_fmt = hora_sel_op
 
-    # Valor padrão editável (0,00 se sem controle financeiro; R$ 50/30/30 Rastreamento; ou padrão da empresa)
     val_key = f"m_ag_val_{nonce}"
     combo_key = f"m_ag_val_combo_{nonce}"
     combo_atual = f"{empresa_sel}|{tipo_serv_sel}"
@@ -4021,13 +4198,9 @@ def modal_novo_agendamento(
         st.session_state[val_key] = float(valor_padrao_servico(emp_obj, cat_emp, tipo_serv_sel))
         st.session_state[combo_key] = combo_atual
 
-    valor_prev = st.number_input(
-        "💰 Valor (R$)",
-        min_value=0.0,
-        step=1.0,
-        format="%.2f",
-        key=val_key,
-    )
+    valor_prev = st.number_input("💰 Valor (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+    if (emp_obj or {}).get("sem_financeiro"):
+        st.caption("Somente agenda (sem cobrança no Financeiro).")
 
     obs_novo = st.text_area("📝 Observação", height=72, key=f"m_ag_obs_{nonce}")
 
@@ -4063,11 +4236,13 @@ def modal_novo_agendamento(
             )
             return
 
+        eh_ext_novo = prest_sel.strip().lower() != PRESTADOR_PADRAO.lower()
         payload_novo = {
             "empresa_id": None,
             "empresa_nome": empresa_sel.strip(),
             "tipo_servico": tipo_serv_sel,
             "prestador_nome": prest_sel,
+            "transferida_em": datetime.now(timezone.utc).isoformat() if eh_ext_novo else None,
             "valor_previsto": float(valor_prev),
             "cliente_nome": cliente_nome.strip(),
             "cliente_whatsapp": cliente_wa.strip(),
@@ -4109,6 +4284,79 @@ def modal_novo_agendamento(
             st.error(f"Erro ao salvar agendamento: {e}")
 
 
+@st.dialog("⇄ Transferir OS para Prestador")
+def modal_transferir_prestador(ag: dict, prestadores: list, mapa_empresas: dict, nonce: int):
+    prest_atual = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    ja_transferida = prest_atual.lower() != PRESTADOR_PADRAO.lower()
+    externos = listar_prestadores_externos_ativos(prestadores)
+
+    veic_txt = (ag.get("veiculo") or "Veículo").strip()
+    placa_txt = (ag.get("placa") or "").strip().upper()
+    vp = f"{veic_txt} • {placa_txt}" if placa_txt else veic_txt
+
+    render_html(
+        f"""
+        <div class="cv-prest-summary-box">
+            <div style="font-size:0.86rem;font-weight:800;color:var(--purple-soft-text);">
+                📅 {fmt_data_br(ag.get('data_agendamento'))} às {normalizar_hora(ag.get('hora_agendamento'))}
+            </div>
+            <div style="font-size:0.95rem;font-weight:800;color:var(--text);margin-top:3px;">{esc(vp)}</div>
+            <div style="font-size:0.80rem;color:var(--muted);margin-top:2px;">
+                {esc(ag.get('empresa_nome') or '')} • {esc(ag.get('tipo_servico') or '')} • Responsável atual: <strong>{esc(prest_atual)}</strong>
+            </div>
+        </div>
+        """
+    )
+
+    if not externos and not ja_transferida:
+        st.warning("Nenhum prestador externo ativo cadastrado ainda. Cadastre um técnico em **Empresas → 👷 Prestadores** (com usuário e senha) para poder transferir.")
+        return
+
+    if not ja_transferida and len(externos) == 1:
+        destino_nome = (externos[0].get("nome") or "").strip()
+        st.info(f"Transferência direta para o prestador cadastrado: **{destino_nome}**")
+    else:
+        opcoes_dest = [p["nome"].strip() for p in externos if (p.get("nome") or "").strip()]
+        if ja_transferida:
+            opcoes_dest.append(PRESTADOR_PADRAO)
+        idx_def = opcoes_dest.index(prest_atual) if prest_atual in opcoes_dest else 0
+        destino_nome = st.selectbox("Selecione o responsável pela OS", opcoes_dest, index=idx_def, key=f"m_tr_dest_{ag['id']}_{nonce}")
+
+    voltando_adm = destino_nome.lower() == PRESTADOR_PADRAO.lower()
+    rotulo_btn = "↩️ Retornar para AD Rastreamento ADM" if voltando_adm else f"⇄ Confirmar Transferência para {destino_nome}"
+
+    render_html('<span class="marker-hero-cta marker-hidden"></span>')
+    if st.button(rotulo_btn, key=f"m_tr_conf_{ag['id']}_{nonce}", use_container_width=True):
+        if destino_nome == prest_atual:
+            st.info(f"Esta OS já está atribuída para **{prest_atual}**.")
+            return
+        try:
+            agora_iso = None if voltando_adm else datetime.now(timezone.utc).isoformat()
+            upd = {"prestador_nome": destino_nome, "transferida_em": agora_iso}
+            supabase.table("agendamentos").update(upd).eq("id", ag["id"]).execute()
+            ag_atualizado = {**ag, **upd}
+            if ag.get("google_event_id"):
+                gcal_atualizar_evento(ag.get("google_event_id"), ag_atualizado, mapa_empresas=mapa_empresas, concluida=False)
+            limpar_cache_agendamentos()
+            if voltando_adm:
+                st.session_state.aviso_sucesso = f"OS de {veic_txt} retornada para {PRESTADOR_PADRAO}."
+            else:
+                st.session_state.aviso_sucesso = f"OS de {veic_txt} transferida com sucesso para {destino_nome}! Já aparece na Agenda dele."
+                p_obj = obter_prestador_por_nome(destino_nome, prestadores)
+                tel_p = (p_obj.get("whatsapp") or "").strip() if p_obj else ""
+                msg_p = mensagem_transferencia_prestador(destino_nome, ag_atualizado)
+                st.session_state.aviso_wa_acao = {
+                    "tipo": "reagendamento",
+                    "titulo": f"⇄ OS transferida para {destino_nome}",
+                    "subtitulo": f"{vp} • {fmt_data_br(ag.get('data_agendamento'))} às {normalizar_hora(ag.get('hora_agendamento'))} — toque abaixo para avisar no WhatsApp:",
+                    "url": link_whatsapp_com_fallback(tel_p, msg_p),
+                    "rotulo": f"💬 Avisar {destino_nome} no WhatsApp",
+                }
+            st.rerun()
+        except Exception as e:
+            st.error(f"Erro ao transferir OS: {e}")
+
+
 @st.dialog("✅ Finalizar Ordem de Serviço")
 def modal_finalizar_os(
     mapa_empresas: dict,
@@ -4118,6 +4366,7 @@ def modal_finalizar_os(
     nonce: int,
     ag: dict = None,
 ):
+    modo_prest = eh_modo_prestador()
     hoje = hoje_br()
     mod_key = f"m_os_mod_{nonce}"
     if mod_key not in st.session_state:
@@ -4133,7 +4382,7 @@ def modal_finalizar_os(
         tipos_ag = parse_tipos_empresa(emp_info_ag.get("tipo_vistoria"), cat_ag)
         tipo_ag_val = ag.get("tipo_servico") or tipos_ag[0]
         val_ag = float(ag.get("valor_previsto") or 0.0)
-        if val_ag <= 0:
+        if val_ag <= 0 and not emp_info_ag.get("sem_financeiro"):
             val_ag = valor_padrao_servico(emp_info_ag, cat_ag, tipo_ag_val)
         imp = {
             "agendamento_id": ag["id"],
@@ -4149,7 +4398,18 @@ def modal_finalizar_os(
         }
 
     emp_padrao = imp["empresa_nome"] if imp else (nomes_empresas[0] if nomes_empresas else "")
-    if nomes_empresas:
+    if modo_prest and imp:
+        empresa_sel = imp["empresa_nome"]
+        emp_atual_obj = mapa_empresas.get(empresa_sel, {})
+        categoria_emp = emp_atual_obj.get("categoria_servico") or (
+            "Rastreamento" if "ad rastreamento" in empresa_sel.lower() else "Vistoria"
+        )
+        opcoes_serv = opcoes_por_categoria(categoria_emp)
+        if imp.get("tipo_padrao") and imp["tipo_padrao"] not in opcoes_serv:
+            opcoes_serv = [imp["tipo_padrao"]] + opcoes_serv
+        tipo_sugerido = imp.get("tipo_padrao") or opcoes_serv[0]
+        st.markdown(f"**Empresa:** {empresa_sel}")
+    elif nomes_empresas:
         idx_emp = nomes_empresas.index(emp_padrao) if emp_padrao in nomes_empresas else 0
         empresa_sel = st.selectbox("Empresa", nomes_empresas, index=idx_emp, key=f"m_os_emp_{nonce}")
         emp_atual_obj = mapa_empresas[empresa_sel]
@@ -4170,22 +4430,30 @@ def modal_finalizar_os(
     rotulo_serv = "Tipo de Serviço" if categoria_emp in ("Rastreamento", "Ambos") else "Tipo de Vistoria"
     idx_tipo = opcoes_serv.index(tipo_sugerido) if tipo_sugerido in opcoes_serv else 0
 
-    prest_padrao = imp["prestador_nome"] if imp else PRESTADOR_PADRAO
-    opcoes_prest = list(nomes_prestadores)
-    if prest_padrao and prest_padrao not in opcoes_prest:
-        opcoes_prest.append(prest_padrao)
-    idx_prest = opcoes_prest.index(prest_padrao) if prest_padrao in opcoes_prest else 0
-
-    cs1, cs2 = st.columns(2)
-    with cs1:
+    if modo_prest:
+        prestador_sel = st.session_state.get("prestador_logado_nome") or (imp["prestador_nome"] if imp else PRESTADOR_PADRAO)
         servico_escolhido = st.selectbox(
             rotulo_serv,
             opcoes_serv,
             index=idx_tipo,
             key=f"m_os_serv_{nonce}_{empresa_sel}_{categoria_emp}",
         )
-    with cs2:
-        prestador_sel = st.selectbox("👷 Prestador", opcoes_prest, index=idx_prest, key=f"m_os_prest_{nonce}")
+    else:
+        prest_padrao = imp["prestador_nome"] if imp else PRESTADOR_PADRAO
+        opcoes_prest = list(nomes_prestadores)
+        if prest_padrao and prest_padrao not in opcoes_prest:
+            opcoes_prest.append(prest_padrao)
+        idx_prest = opcoes_prest.index(prest_padrao) if prest_padrao in opcoes_prest else 0
+        cs1, cs2 = st.columns(2)
+        with cs1:
+            servico_escolhido = st.selectbox(
+                rotulo_serv,
+                opcoes_serv,
+                index=idx_tipo,
+                key=f"m_os_serv_{nonce}_{empresa_sel}_{categoria_emp}",
+            )
+        with cs2:
+            prestador_sel = st.selectbox("👷 Prestador", opcoes_prest, index=idx_prest, key=f"m_os_prest_{nonce}")
 
     cliente_val = st.text_input(
         "Cliente / Segurado",
@@ -4218,16 +4486,19 @@ def modal_finalizar_os(
         st.session_state[combo_key] = combo_atual
 
     data_ini = parse_data(imp["data_vistoria"]) if (imp and imp.get("data_vistoria")) else hoje
-    c1, c2 = st.columns(2)
-    with c1:
+    if modo_prest:
         data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
-    with c2:
-        valor_val = st.number_input("💰 Valor (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+        valor_val = float(st.session_state.get(val_key, 0.0))
+    else:
+        c1, c2 = st.columns(2)
+        with c1:
+            data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
+        with c2:
+            valor_val = st.number_input("💰 Valor (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+        if float(valor_val) == 0.0:
+            st.caption("Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro).")
 
-    if float(valor_val) == 0.0:
-        st.caption("Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro).")
-
-    eh_vistoria_escolhida = servico_escolhido in TIPOS_VISTORIA_OPCOES
+    eh_vistoria_escolhida = eh_vistoria_com_modalidade(servico_escolhido)
     if eh_vistoria_escolhida:
         st.markdown("**Modalidade**")
         mod_atual = st.session_state[mod_key]
@@ -4286,7 +4557,11 @@ def modal_finalizar_os(
         else:
             st.session_state.confirmacao_pendente = conf_id_os
 
-    detalhe_conf = f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • {fmt_moeda(valor_val)}"
+    detalhe_conf = (
+        f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()}"
+        if modo_prest
+        else f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • {fmt_moeda(valor_val)}"
+    )
     if render_caixa_confirmacao(
         conf_id_os,
         "⚠️ Deseja realmente finalizar esta OS?",
@@ -4306,7 +4581,9 @@ def modal_finalizar_os(
 
         mod_escolhida = st.session_state.get(mod_key, "Nova")
         tipo_final = f"{servico_escolhido} ({mod_escolhida})" if eh_vistoria_escolhida else servico_escolhido
-        status_final = "Sem Cobrança" if float(valor_val) <= 0.0 else "Pendente"
+        sem_fin_emp = bool((emp_atual_obj or {}).get("sem_financeiro"))
+        valor_gravar = 0.0 if sem_fin_emp else float(valor_val)
+        status_final = "Sem Cobrança" if valor_gravar <= 0.0 else "Pendente"
 
         payload = {
             "agendamento_id": imp["agendamento_id"] if imp else None,
@@ -4318,7 +4595,7 @@ def modal_finalizar_os(
             "veiculo": veiculo_val.strip(),
             "placa": placa_val.strip().upper(),
             "data_vistoria": data_val.isoformat(),
-            "valor": float(valor_val),
+            "valor": valor_gravar,
             "tipo_vistoria": tipo_final,
             "foto_base64": foto_b64,
             "status_pagamento": status_final,
@@ -4333,11 +4610,14 @@ def modal_finalizar_os(
                 limpar_cache_agendamentos()
             limpar_cache_vistorias()
             st.session_state.form_os_ver += 1
-            st.session_state.aviso_sucesso = (
-                f"OS finalizada ({prestador_sel}) — salva sem cobrança no Histórico!"
-                if status_final == "Sem Cobrança"
-                else f"OS finalizada ({prestador_sel} • {fmt_moeda(valor_val)}) e enviada para o Financeiro!"
-            )
+            if modo_prest:
+                st.session_state.aviso_sucesso = "Ordem de Serviço finalizada com sucesso!"
+            else:
+                st.session_state.aviso_sucesso = (
+                    f"OS finalizada ({prestador_sel}) — salva sem cobrança no Histórico!"
+                    if status_final == "Sem Cobrança"
+                    else f"OS finalizada ({prestador_sel} • {fmt_moeda(valor_gravar)}) e enviada para o Financeiro!"
+                )
             st.rerun()
         except Exception as e:
             st.error(f"Erro ao finalizar Ordem de Serviço: {e}")
@@ -4402,6 +4682,8 @@ def modal_editar_agendamento(
             "Rastreamento" if "ad rastreamento" in str(ea_emp).lower() else "Vistoria"
         )
         ea_opcoes_serv = opcoes_por_categoria(ea_cat)
+        if tipo_serv_ag and tipo_serv_ag not in ea_opcoes_serv:
+            ea_opcoes_serv = [tipo_serv_ag] + ea_opcoes_serv
         rotulo_serv = "Tipo de Serviço" if ea_cat in ("Rastreamento", "Ambos") else "Tipo de Vistoria"
         idx_ts = ea_opcoes_serv.index(tipo_serv_ag) if tipo_serv_ag in ea_opcoes_serv else 0
 
@@ -4443,7 +4725,7 @@ def modal_editar_agendamento(
             ea_hora = st.time_input("Horário", value=parse_hora(ag.get("hora_agendamento")), key=f"m_ea_hora_{nonce}")
         with ad3:
             val_ini = float(ag.get("valor_previsto") or 0.0)
-            if val_ini <= 0:
+            if val_ini <= 0 and not (ea_emp_obj or {}).get("sem_financeiro"):
                 val_ini = valor_padrao_servico(ea_emp_obj, ea_cat, ea_serv)
             ea_val = st.number_input("💰 Valor (R$)", min_value=0.0, value=val_ini, step=1.0, format="%.2f", key=f"m_ea_val_{nonce}")
 
@@ -4470,10 +4752,17 @@ def modal_editar_agendamento(
                             str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
                             or normalizar_hora(ag.get("hora_agendamento")) != hora_fmt
                         )
+                        transf_em = ag.get("transferida_em")
+                        if ea_prest.strip().lower() == PRESTADOR_PADRAO.lower():
+                            transf_em = None
+                        elif ea_prest.strip() != prest_atual:
+                            transf_em = datetime.now(timezone.utc).isoformat()
+
                         payload_upd = {
                             "empresa_nome": ea_emp.strip(),
                             "tipo_servico": ea_serv,
                             "prestador_nome": ea_prest,
+                            "transferida_em": transf_em,
                             "valor_previsto": float(ea_val),
                             "cliente_nome": ea_cli.strip(),
                             "cliente_whatsapp": ea_wa.strip(),
@@ -4586,11 +4875,7 @@ def modal_editar_agendamento(
         rh_sel, rh_add = st.columns([4.0, 0.7])
         with rh_sel:
             render_html('<span class="cv-hora-row-marker marker-hidden"></span>')
-            hora_r_sel = st.selectbox(
-                "Novo Horário Disponível",
-                opcoes_hora_r,
-                key=hsel_key_r,
-            )
+            hora_r_sel = st.selectbox("Novo Horário Disponível", opcoes_hora_r, key=hsel_key_r)
         with rh_add:
             st.button(
                 "➕",
@@ -4754,7 +5039,7 @@ def _cb_gerar_pdf_ind(os_item: dict):
     st.session_state.pdfs_prontos[os_item["id"]] = gerar_pdf_individual(os_item, carregar_foto_os(os_item["id"]))
 
 
-@st.dialog("📋 Detalhes e Edição da OS")
+@st.dialog("📋 Detalhes da Ordem de Serviço")
 def modal_detalhes_os(
     vistoria: dict,
     mapa_empresas: dict,
@@ -4767,6 +5052,35 @@ def modal_detalhes_os(
     st.markdown(f"**OS #{os_id} — {vistoria.get('veiculo', '')} ({vistoria.get('placa', '')})**")
 
     chave_foto = f"os_foto_{os_id}"
+
+    # Visão simplificada do prestador: apenas dados operacionais e foto (sem valores nem financeiro)
+    if eh_modo_prestador():
+        st.write(f"**Empresa:** {vistoria.get('empresa_nome') or '-'}")
+        st.write(f"**Serviço:** {vistoria.get('tipo_vistoria') or '-'}")
+        st.write(f"**Data:** {fmt_data_br(vistoria.get('data_vistoria'))}")
+        if vistoria.get("cliente_nome"):
+            st.write(f"**Cliente:** {vistoria.get('cliente_nome')}")
+        if vistoria.get("endereco"):
+            st.write(f"**Endereço:** {vistoria.get('endereco')}")
+
+        st.markdown("---")
+        if chave_foto in st.session_state.fotos_abertas:
+            foto_b64 = carregar_foto_os(os_id)
+            if foto_b64:
+                st.image(base64_para_bytes(foto_b64), width=260)
+            else:
+                st.caption("Sem foto anexada.")
+        else:
+            st.button(
+                "📷 Ver foto anexada",
+                key=f"m_ver_foto_p_{os_id}_{nonce}",
+                type="primary",
+                on_click=_cb_add_set,
+                args=("fotos_abertas", chave_foto),
+                use_container_width=True,
+            )
+        return
+
     p_col1, p_col2 = st.columns(2)
     with p_col1:
         render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
@@ -4890,7 +5204,7 @@ def modal_detalhes_os(
     with c5:
         e_valor = st.number_input("💰 Valor (R$)", min_value=0.0, value=float(vistoria.get("valor") or 0.0), step=1.0, format="%.2f", key=f"m_edos_val_{os_id}_{nonce}")
     with c6:
-        todas_op_serv = opcoes_serv + [o for o in (TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
+        todas_op_serv = opcoes_serv + [o for o in (TIPOS_AMBOS_EXTRAS + TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
         serv_atual = extrair_servico_os(vistoria.get("tipo_vistoria"), cat_emp)
         e_serv = st.selectbox("Serviço", todas_op_serv, index=todas_op_serv.index(serv_atual) if serv_atual in todas_op_serv else 0, key=f"m_edos_serv_{os_id}_{nonce}")
     with c7:
@@ -4963,13 +5277,13 @@ def modal_detalhes_os(
 
 
 # =========================================================
-# CARD DE AGENDAMENTO (BOTÃO PADRONIZADO + MODAIS FLUTUANTES)
+# CARD DE AGENDAMENTO (ADM COM TRANSFERÊNCIA | PRESTADOR LIMPO)
 # =========================================================
 def render_card_agendamento(
     ag: dict,
     mapa_empresas: dict,
     nomes_empresas: list,
-    nomes_prestadores: list,
+    prestadores: list,
     feriados: list,
     prefixo: str,
     ponto_base: str = "",
@@ -4977,6 +5291,9 @@ def render_card_agendamento(
     eh_mais_proximo: bool = False,
     mostrar_data: bool = False,
 ):
+    modo_prest = eh_modo_prestador()
+    nomes_prestadores = listar_nomes_prestadores(prestadores)
+
     emp_nome = ag.get("empresa_nome", "")
     emp_info = mapa_empresas.get(emp_nome, {})
     categoria_emp = emp_info.get("categoria_servico") or (
@@ -4996,6 +5313,7 @@ def render_card_agendamento(
     endereco_cli = (ag.get("endereco") or "").strip()
     tipo_serv_ag = (ag.get("tipo_servico") or "").strip()
     prest_ag = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    eh_transferida = prest_ag.lower() != PRESTADOR_PADRAO.lower()
     val_prev_ag = float(ag.get("valor_previsto") or 0.0)
     obs_txt = (ag.get("observacao") or "").strip()
     reagendada = (not concluida) and (not frustrada) and ("reagendado de" in obs_txt.lower())
@@ -5005,11 +5323,11 @@ def render_card_agendamento(
     saudacao = f"Olá {nome_cli}, tudo bem?" if nome_cli else "Olá, tudo bem?"
     desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
 
-    if concluida and eh_servico_vistoria(ag, mapa_empresas):
+    if concluida and (not modo_prest) and eh_servico_vistoria(ag, mapa_empresas):
         msg_wa = mensagem_oferta_rastreador(nome_cli, ag.get("veiculo", ""), ag.get("placa", ""), ag.get("data_agendamento", ""))
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a>'
-    elif pre_agendada:
+    elif pre_agendada and (not modo_prest):
         msg_wa = mensagem_pre_agendamento_whatsapp(
             nome_cli,
             ag.get("veiculo", ""),
@@ -5020,7 +5338,7 @@ def render_card_agendamento(
         )
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 Pedir Docs / Contrato</a>'
-    elif frustrada:
+    elif frustrada and (not modo_prest):
         msg_wa = mensagem_cancelamento_whatsapp(
             nome_cli,
             categoria_emp,
@@ -5032,7 +5350,7 @@ def render_card_agendamento(
         )
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">❌ Avisar Cancelamento</a>'
-    elif reagendada and not atrasada:
+    elif reagendada and (not atrasada) and (not modo_prest):
         msg_wa = mensagem_reagendamento_whatsapp(
             nome_cli,
             categoria_emp,
@@ -5044,9 +5362,9 @@ def render_card_agendamento(
         )
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">🔄 Avisar Reagendamento</a>'
-    else:
+    elif not concluida:
         placa_msg = f" (Placa {ag.get('placa', '')})" if (ag.get("placa") or "").strip() else ""
-        if alerta_vermelho:
+        if alerta_vermelho and (not modo_prest):
             msg_wa = (
                 f"{saudacao} Sobre seu atendimento {desc_servico} do veículo {ag.get('veiculo', '')}"
                 f"{placa_msg}, gostaria de combinar um novo horário/data com você."
@@ -5058,6 +5376,8 @@ def render_card_agendamento(
             )
         wa_url = link_whatsapp(ag.get("cliente_whatsapp", ""), msg_wa)
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
+    else:
+        wa_html = ""
 
     maps_url = link_rota_maps(endereco_cli)
     maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Rota</a>' if (maps_url and not concluida) else ""
@@ -5076,13 +5396,25 @@ def render_card_agendamento(
     elif reagendada:
         status_badge = '<span class="cv-badge-amber">🔄 Reagendado</span>'
 
-    origem_badge = ""
-    if ag.get("origem") == "Site":
-        origem_badge = '<span class="cv-badge-site">🌐 Site</span>'
-    elif ag.get("origem") == "Google Agenda":
-        origem_badge = '<span class="cv-badge-amber">📆 Google</span>'
+    serv_badge_html = ""
+    if eh_servico_combinado(tipo_serv_ag):
+        serv_badge_html = f'<span class="cv-badge-combo">🔧 {esc(tipo_serv_ag)}</span>'
+    elif tipo_serv_ag and modo_prest:
+        serv_badge_html = f'<span class="cv-badge-amber">🔧 {esc(tipo_serv_ag)}</span>'
 
-    prest_badge = f'<span class="cv-badge-prest">👷 {esc(prest_ag)}</span>' if prest_ag else ""
+    origem_badge = ""
+    if not modo_prest:
+        if ag.get("origem") == "Site":
+            origem_badge = '<span class="cv-badge-site">🌐 Site</span>'
+        elif ag.get("origem") == "Google Agenda":
+            origem_badge = '<span class="cv-badge-amber">📆 Google</span>'
+
+    prest_badge = ""
+    if not modo_prest:
+        if eh_transferida:
+            prest_badge = f'<span class="cv-badge-transf">✓ Transferida • {esc(prest_ag)}</span>'
+        elif prest_ag:
+            prest_badge = f'<span class="cv-badge-prest">👷 {esc(prest_ag)}</span>'
 
     dist_badge_html = ""
     if dist_info and not concluida:
@@ -5117,9 +5449,9 @@ def render_card_agendamento(
     partes_info = []
     if nome_cli:
         partes_info.append(f"👤 {esc(nome_cli)}")
-    if tipo_serv_ag:
+    if tipo_serv_ag and (not serv_badge_html):
         partes_info.append(f"🔧 {esc(tipo_serv_ag)}")
-    if val_prev_ag > 0:
+    if (not modo_prest) and val_prev_ag > 0:
         partes_info.append(f"💰 {esc(fmt_moeda(val_prev_ag))}")
     if ag.get("cliente_whatsapp"):
         partes_info.append(f"📞 {esc(ag.get('cliente_whatsapp'))}")
@@ -5136,6 +5468,7 @@ def render_card_agendamento(
                 <span style="font-size:1.0rem;font-weight:800;">{topo_tempo}</span>
                 {status_badge}
                 {emp_badge_html}
+                {serv_badge_html}
                 {prest_badge}
                 {origem_badge}
                 {dist_badge_html}
@@ -5150,7 +5483,18 @@ def render_card_agendamento(
     )
 
     if not concluida:
-        if pre_agendada:
+        if modo_prest:
+            render_html('<span class="marker-hero-cta marker-hidden"></span>')
+            if st.button("✅ Finalizar OS", key=f"{card_uid}_iniciar_prest", use_container_width=True):
+                modal_finalizar_os(
+                    mapa_empresas,
+                    nomes_empresas,
+                    nomes_prestadores,
+                    ponto_base=ponto_base,
+                    nonce=proximo_nonce(),
+                    ag=ag,
+                )
+        elif pre_agendada:
             conf_id_pre = f"conf_pre_{card_uid}"
             c_p1, c_p2 = st.columns([2.1, 1.1])
             with c_p1:
@@ -5240,11 +5584,21 @@ def render_card_agendamento(
                         nonce=proximo_nonce(),
                     )
 
+            if not frustrada:
+                if eh_transferida:
+                    render_html('<span class="marker-drawer marker-hidden"></span>')
+                    if st.button("⇄ Trocar Prestador", key=f"{card_uid}_transf", use_container_width=True):
+                        modal_transferir_prestador(ag, prestadores, mapa_empresas, nonce=proximo_nonce())
+                else:
+                    render_html('<span class="marker-hero-cta marker-hidden"></span>')
+                    if st.button("⇄ Transferir para Prestador", key=f"{card_uid}_transf", use_container_width=True):
+                        modal_transferir_prestador(ag, prestadores, mapa_empresas, nonce=proximo_nonce())
+
     render_html('<div class="cv-card-sep"></div>')
 
 # ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====
 # =========================================================
-# BOTÃO BOLINHA CLARO / ESCURO E TELA 1: LOGIN
+# BOTÃO BOLINHA CLARO / ESCURO E TELA 1: LOGIN UNIFICADO
 # =========================================================
 def botao_alternar_tema(key_suffix: str = "topo"):
     eh_escuro = st.session_state.tema == "escuro"
@@ -5253,6 +5607,32 @@ def botao_alternar_tema(key_suffix: str = "topo"):
     if st.button("\u00A0", key=f"toggle_tema_{key_suffix}", help=dica):
         st.session_state.tema = "claro" if eh_escuro else "escuro"
         st.rerun()
+
+
+def _autenticar_prestador(usuario_dig: str, senha_dig: str):
+    u_alvo = str(usuario_dig or "").strip().lower()
+    if not u_alvo or not senha_dig:
+        return None, "Usuário ou senha inválidos."
+    try:
+        rows = (
+            supabase.table("vistorias_prestadores")
+            .select("id, nome, usuario, senha_hash, ativo")
+            .execute()
+            .data
+            or []
+        )
+    except Exception as e:
+        return None, f"Erro ao consultar acesso do prestador: {e}"
+
+    for r in rows:
+        u_db = str(r.get("usuario") or "").strip().lower()
+        if u_db and u_db == u_alvo:
+            if r.get("ativo") is False:
+                return None, "Este acesso de prestador está desativado. Fale com o administrador."
+            if verificar_senha(senha_dig, r.get("senha_hash") or ""):
+                return r, None
+            return None, "Usuário ou senha inválidos. Verifique e tente novamente."
+    return None, "Usuário ou senha inválidos. Verifique e tente novamente."
 
 
 def tela_login():
@@ -5268,7 +5648,7 @@ def tela_login():
             <div class="login-icon">🚗</div>
             <h1 class="login-title">Controle de Vistorias</h1>
             <div class="login-sub-title">Acesso / Login</div>
-            <div class="login-sub">Entre com as suas credenciais para continuar</div>
+            <div class="login-sub">Entre com seu usuário de Administrador ou Prestador</div>
         </div>
         """
     )
@@ -5284,24 +5664,45 @@ def tela_login():
             senha = st.text_input("Senha", type="password")
             lembrar = st.checkbox("Manter conectado (1 hora de inatividade)", value=True)
             if st.form_submit_button("Entrar →", type="primary", use_container_width=True):
-                if usuario.strip().lower() == LOGIN_USUARIO.lower() and senha.strip() == LOGIN_SENHA:
+                u_limpo = usuario.strip()
+                s_limpa = senha.strip()
+                if u_limpo.lower() == LOGIN_USUARIO.lower() and s_limpa == LOGIN_SENHA:
                     st.session_state.autenticado = True
+                    st.session_state.perfil_acesso = "admin"
+                    st.session_state.prestador_logado_id = None
+                    st.session_state.prestador_logado_nome = PRESTADOR_PADRAO
                     st.session_state.manter_conectado = lembrar
                     st.session_state.ultimo_acesso = int(time_mod.time())
                     st.session_state.pagina = "Agenda"
                     if lembrar:
-                        _definir_token_url(_criar_token_sessao())
+                        _definir_token_url(_criar_token_sessao("admin", None))
                     else:
                         _limpar_token_url()
                     st.rerun()
                 else:
-                    st.error("Usuário ou senha inválidos. Verifique e tente novamente.")
+                    prest_ok, erro_p = _autenticar_prestador(u_limpo, s_limpa)
+                    if prest_ok:
+                        st.session_state.autenticado = True
+                        st.session_state.perfil_acesso = "prestador"
+                        st.session_state.prestador_logado_id = prest_ok["id"]
+                        st.session_state.prestador_logado_nome = (prest_ok.get("nome") or "").strip()
+                        st.session_state.manter_conectado = lembrar
+                        st.session_state.ultimo_acesso = int(time_mod.time())
+                        st.session_state.pagina = "Agenda"
+                        st.session_state.cal_filtro_emp = None
+                        if lembrar:
+                            _definir_token_url(_criar_token_sessao("prestador", prest_ok["id"]))
+                        else:
+                            _limpar_token_url()
+                        st.rerun()
+                    else:
+                        st.error(erro_p)
 
         render_html("<p style='text-align:center;color:var(--muted);font-size:0.8rem;margin-top:16px;'>Vistorias Pro • AD Vistoria</p>")
 
 
 # =========================================================
-# MONITORAMENTO DE MEMÓRIA (SUPABASE) + BACKUP E LIMPEZA
+# MONITORAMENTO DE MEMÓRIA (SUPABASE) + BACKUP E LIMPEZA (ADM)
 # =========================================================
 LIMITE_ALERTA_MEMORIA_PCT = 90.0
 
@@ -5325,6 +5726,8 @@ def _marcar_backup_baixado(chave_pacote: str):
 
 
 def render_alerta_armazenamento_90():
+    if eh_modo_prestador():
+        return
     uso = carregar_uso_armazenamento()
     if not uso:
         return
@@ -5598,7 +6001,7 @@ def modal_empresa(emp: dict, nonce: int):
         parse_tipos_empresa(emp.get("tipo_vistoria"), e_cat)
         if editando
         else (
-            ["Cautelar", "Instalação", "Manutenção", "Retirada"]
+            ["Instalação + Vistoria", "Instalação", "Manutenção", "Retirada", "Seguro"]
             if e_cat == "Ambos"
             else (TIPOS_RASTREAMENTO_OPCOES if e_cat == "Rastreamento" else ["Cautelar"])
         )
@@ -5723,6 +6126,7 @@ def modal_empresa(emp: dict, nonce: int):
 def modal_prestador(prest: dict, nonce: int):
     editando = prest is not None and prest.get("id") is not None
     eh_adm = bool(prest and (prest.get("nome") or "").strip().lower() == PRESTADOR_PADRAO.lower())
+    nome_anterior = (prest.get("nome") or "").strip() if editando else ""
 
     st.markdown(f"**{'Editar Prestador' if editando else 'Novo Prestador de Serviço'}**")
     if eh_adm:
@@ -5766,9 +6170,30 @@ def modal_prestador(prest: dict, nonce: int):
                 format="%.2f",
                 key=f"m_pr_vrep_{nonce}",
             )
-        p_ativo = st.checkbox("Prestador ativo nos agendamentos", value=bool(prest.get("ativo", True)) if prest else True, key=f"m_pr_ativo_{nonce}")
+
+        st.markdown("---")
+        st.markdown("**🔑 Acesso ao App (Área do Prestador)**")
+        st.caption("O técnico entra no mesmo link do aplicativo, visualizando apenas Agenda, OS transferidas e o próprio Perfil (sem Financeiro).")
+        ac1, ac2 = st.columns(2)
+        with ac1:
+            p_usuario = st.text_input(
+                "Usuário de Login",
+                value=(prest.get("usuario") or "") if prest else "",
+                key=f"m_pr_user_{nonce}",
+            )
+        with ac2:
+            tem_senha_salva = bool((prest.get("senha_hash") or "").strip()) if prest else False
+            lbl_senha = "Nova Senha (deixe vazio p/ manter)" if (editando and tem_senha_salva) else "Senha Inicial"
+            p_senha = st.text_input(
+                lbl_senha,
+                type="password",
+                key=f"m_pr_pass_{nonce}",
+            )
+
+        p_ativo = st.checkbox("Prestador ativo nos agendamentos e login", value=bool(prest.get("ativo", True)) if prest else True, key=f"m_pr_ativo_{nonce}")
     else:
         p_tipo_rep, p_val_rep, p_ativo = "Fixo", 0.0, True
+        p_usuario, p_senha = "", ""
 
     if editando and not eh_adm:
         conf_id_del = f"m_del_prest_{prest['id']}_{nonce}"
@@ -5789,7 +6214,7 @@ def modal_prestador(prest: dict, nonce: int):
         if render_caixa_confirmacao(
             conf_id_del,
             f"⚠️ Excluir o prestador '{prest['nome']}'?",
-            "Os serviços antigos já registrados continuam salvos no histórico.",
+            "O acesso dele será removido (os serviços antigos permanecem no histórico).",
             rotulo_sim="🗑️ Sim, excluir",
             cor_sim="red",
         ):
@@ -5806,6 +6231,20 @@ def modal_prestador(prest: dict, nonce: int):
         if not nome_final:
             st.warning("Informe o nome do prestador.")
             return
+
+        u_final = p_usuario.strip()
+        s_final = p_senha.strip()
+
+        if u_final and u_final.lower() == LOGIN_USUARIO.lower():
+            st.error("Esse usuário é reservado ao Administrador. Escolha outro nome de usuário para o prestador.")
+            return
+        if s_final and len(s_final) < 4:
+            st.warning("A senha do prestador deve ter pelo menos 4 caracteres.")
+            return
+        if (not editando) and u_final and (not s_final):
+            st.warning("Defina uma senha inicial para o usuário de login informado.")
+            return
+
         payload = {
             "nome": nome_final,
             "whatsapp": p_wa.strip(),
@@ -5813,10 +6252,28 @@ def modal_prestador(prest: dict, nonce: int):
             "tipo_repasse": p_tipo_rep,
             "valor_repasse": float(p_val_rep),
             "ativo": bool(p_ativo),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
+        if not eh_adm:
+            payload["usuario"] = u_final or None
+            if s_final:
+                payload["senha_hash"] = hash_senha(s_final)
+            elif editando:
+                payload["senha_hash"] = (prest.get("senha_hash") or "") or None
+            else:
+                payload["senha_hash"] = None
+
         try:
             if editando:
                 supabase.table("vistorias_prestadores").update(payload).eq("id", prest["id"]).execute()
+                if nome_anterior and nome_anterior != nome_final:
+                    try:
+                        supabase.table("agendamentos").update({"prestador_nome": nome_final}).eq("prestador_nome", nome_anterior).execute()
+                        supabase.table("vistorias").update({"prestador_nome": nome_final}).eq("prestador_nome", nome_anterior).execute()
+                        limpar_cache_agendamentos()
+                        limpar_cache_vistorias()
+                    except Exception:
+                        pass
                 st.session_state.aviso_sucesso = f"Prestador '{nome_final}' atualizado!"
             else:
                 supabase.table("vistorias_prestadores").insert(payload).execute()
@@ -5825,106 +6282,10 @@ def modal_prestador(prest: dict, nonce: int):
             st.session_state.form_prest_ver += 1
             st.rerun()
         except Exception as e:
-            st.error(f"Erro ao salvar prestador: {e}")
-
-
-@st.dialog("👷 Produção por Prestador")
-def modal_producao_prestador(
-    vistorias_mes_todas: list,
-    prestadores: list,
-    mapa_empresas: dict,
-    titulo_mes: str,
-    ano: int,
-    mes: int,
-    nonce: int,
-):
-    mapa_prest = {(p.get("nome") or "").strip(): p for p in prestadores if (p.get("nome") or "").strip()}
-    nomes_op = list(mapa_prest.keys())
-    for v in vistorias_mes_todas:
-        pn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
-        if pn and pn not in nomes_op:
-            nomes_op.append(pn)
-    if PRESTADOR_PADRAO not in nomes_op:
-        nomes_op.insert(0, PRESTADOR_PADRAO)
-
-    prest_sel = st.selectbox("Selecione o Prestador", nomes_op, index=0, key=f"m_prod_prest_{nonce}")
-    prest_obj = mapa_prest.get(prest_sel) or {"nome": prest_sel, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
-    eh_interno = prest_sel.lower() == PRESTADOR_PADRAO.lower()
-
-    lista_p = [
-        v for v in vistorias_mes_todas
-        if ((v.get("prestador_nome") or PRESTADOR_PADRAO).strip() == prest_sel)
-    ]
-
-    total_prod = sum(float(v.get("valor") or 0.0) for v in lista_p if v.get("status_pagamento") != "Sem Cobrança")
-    total_rep = sum(calcular_repasse_os(float(v.get("valor") or 0.0), prest_obj) for v in lista_p)
-
-    qtd_vist = sum(1 for v in lista_p if eh_servico_vistoria(v, mapa_empresas))
-    val_vist = sum(float(v.get("valor") or 0.0) for v in lista_p if eh_servico_vistoria(v, mapa_empresas) and v.get("status_pagamento") != "Sem Cobrança")
-    qtd_rast = len(lista_p) - qtd_vist
-    val_rast = total_prod - val_vist
-
-    valor_destaque = total_prod if eh_interno else total_rep
-    rotulo_destaque = f"Resumo de Produção ({titulo_mes})" if eh_interno else f"Total de Repasse ({titulo_mes})"
-    linha_extra = (
-        f"Produção gerada: <strong>{fmt_moeda(total_prod)}</strong>"
-        if not eh_interno
-        else "Perfil interno (AD Rastreamento ADM)"
-    )
-
-    render_html(
-        f"""
-        <div class="cv-prest-summary-box">
-            <div style="font-size:0.82rem;font-weight:700;color:var(--purple-soft-text);">📊 {esc(rotulo_destaque)}</div>
-            <div class="cv-prest-summary-val">{fmt_moeda(valor_destaque)}</div>
-            <div style="font-size:0.82rem;color:var(--text);">
-                <strong>{len(lista_p)}</strong> serviço(s) realizado(s) • {linha_extra}
-            </div>
-            <div style="font-size:0.78rem;color:var(--muted);margin-top:6px;">
-                • Rastreamento: <strong>{qtd_rast}</strong> ({fmt_moeda(val_rast)}) &nbsp;|&nbsp;
-                • Vistorias: <strong>{qtd_vist}</strong> ({fmt_moeda(val_vist)})
-            </div>
-        </div>
-        """
-    )
-
-    if not lista_p:
-        st.info(f"Nenhum serviço registrado para {prest_sel} em {titulo_mes}.")
-    else:
-        for item in lista_p[:12]:
-            st_p = item.get("status_pagamento", "Pendente")
-            val_i = "Sem cobrança" if st_p == "Sem Cobrança" else fmt_moeda(item.get("valor", 0))
-            rep_i = calcular_repasse_os(float(item.get("valor") or 0.0), prest_obj)
-            rep_str = f" • Repasse: <strong>{fmt_moeda(rep_i)}</strong>" if (not eh_interno and rep_i > 0) else ""
-            render_html(
-                f"""
-                <div class="cv-route-item">
-                    <div>
-                        <strong>{fmt_data_curta(item.get('data_vistoria'))}</strong> •
-                        {esc(item.get('veiculo', ''))} ({esc(item.get('placa', ''))})
-                        <span style="color:var(--muted);">— {esc(item.get('empresa_nome', ''))} • {esc(item.get('tipo_vistoria', ''))}</span>
-                    </div>
-                    <span class="cv-dist-pill">{val_i}{rep_str}</span>
-                </div>
-                """
-            )
-        if len(lista_p) > 12:
-            st.caption(f"+ {len(lista_p) - 12} serviço(s) adicionais incluídos no PDF.")
-
-        if PDF_DISPONIVEL:
-            render_html('<div class="cv-card-sep"></div>')
-            pdf_bytes = gerar_pdf_prestador(lista_p, prest_obj, titulo_mes)
-            nome_arq = re.sub(r"\W+", "_", prest_sel)
-            render_html('<span class="marker-hero-cta marker-hidden"></span>')
-            st.download_button(
-                "📄 Baixar Laudo PDF do Prestador",
-                data=pdf_bytes,
-                file_name=f"laudo_{nome_arq}_{ano}_{mes:02d}.pdf",
-                mime="application/pdf",
-                key=f"dl_laudo_prest_{nonce}_{nome_arq}",
-                type="primary",
-                use_container_width=True,
-            )
+            if "idx_vistorias_prestadores_usuario_unico" in str(e) or "duplicate key" in str(e).lower():
+                st.error(f"O usuário '{u_final}' já está em uso por outro prestador. Escolha outro.")
+            else:
+                st.error(f"Erro ao salvar prestador: {e}")
 
 
 @st.dialog("⚙️ Gerenciar OS da Empresa")
@@ -6014,7 +6375,7 @@ def modal_gerenciar_os_empresa(
     with c5:
         e_valor = st.number_input("💰 Valor (R$)", min_value=0.0, value=float(os_sel.get("valor") or 0.0), step=1.0, format="%.2f", key=f"mf_val_{os_id}_{nonce}")
     with c6:
-        todas_op_serv = opcoes_serv + [o for o in (TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
+        todas_op_serv = opcoes_serv + [o for o in (TIPOS_AMBOS_EXTRAS + TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
         serv_atual = extrair_servico_os(os_sel.get("tipo_vistoria"), cat_emp)
         e_serv = st.selectbox("Serviço", todas_op_serv, index=todas_op_serv.index(serv_atual) if serv_atual in todas_op_serv else 0, key=f"mf_serv_{os_id}_{nonce}")
     with c7:
@@ -6079,9 +6440,100 @@ def modal_gerenciar_os_empresa(
 
 
 # =========================================================
-# TELA PERFIL (COM BUSCA DE ENDEREÇO / CEP NO PONTO BASE)
+# TELA PERFIL (ADM COMPLETO | PRESTADOR COM ALTERAR SENHA)
 # =========================================================
+def tela_perfil_prestador():
+    mostrar_aviso_pendente()
+    render_html('<div class="cv-day-summary-slim">👤 Meu Perfil & Alterar Senha</div>')
+
+    prest_id = st.session_state.get("prestador_logado_id")
+    prest = obter_prestador_por_id(prest_id, carregar_prestadores())
+    if not prest:
+        st.error("Cadastro do prestador não encontrado. Entre novamente.")
+        return
+
+    nome_ant = (prest.get("nome") or "").strip()
+
+    with st.container(border=True):
+        st.markdown("**Meus Dados**")
+        if (prest.get("usuario") or "").strip():
+            st.caption(f"Usuário de acesso: **{prest.get('usuario')}**")
+        pp_nome = st.text_input("Nome", value=nome_ant, key=f"pp_nome_{prest_id}")
+        pp_tel = st.text_input("Telefone / WhatsApp", value=prest.get("whatsapp") or "", key=f"pp_tel_{prest_id}")
+        pp_base = render_campo_endereco_com_busca(
+            chave_uid=f"prest_base_{prest_id}",
+            valor_inicial=prest.get("ponto_base") or "",
+            rotulo="Ponto Base",
+            ponto_base=prest.get("ponto_base") or "",
+        )
+        if st.button("💾 Salvar Dados do Perfil", key=f"btn_save_pp_{prest_id}", type="primary", use_container_width=True):
+            novo_nome = pp_nome.strip()
+            if not novo_nome:
+                st.warning("Informe seu nome.")
+            else:
+                try:
+                    supabase.table("vistorias_prestadores").update(
+                        {
+                            "nome": novo_nome,
+                            "whatsapp": pp_tel.strip(),
+                            "ponto_base": pp_base,
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                    ).eq("id", prest_id).execute()
+                    if nome_ant and nome_ant != novo_nome:
+                        try:
+                            supabase.table("agendamentos").update({"prestador_nome": novo_nome}).eq("prestador_nome", nome_ant).execute()
+                            supabase.table("vistorias").update({"prestador_nome": novo_nome}).eq("prestador_nome", nome_ant).execute()
+                            limpar_cache_agendamentos()
+                            limpar_cache_vistorias()
+                        except Exception:
+                            pass
+                    st.session_state.prestador_logado_nome = novo_nome
+                    GEO_STORE["geo"].clear()
+                    GEO_STORE["rota"].clear()
+                    limpar_cache_prestadores()
+                    st.session_state.aviso_sucesso = "Perfil atualizado com sucesso!"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao salvar perfil: {e}")
+
+    render_html('<div class="cv-card-sep"></div>')
+
+    with st.container(border=True):
+        st.markdown("**🔒 Alterar Senha**")
+        s_atual = st.text_input("Senha atual", type="password", key=f"pp_sat_{prest_id}")
+        s_nova = st.text_input("Nova senha", type="password", key=f"pp_snov_{prest_id}")
+        s_conf = st.text_input("Confirmar nova senha", type="password", key=f"pp_sconf_{prest_id}")
+        render_html('<span class="marker-hero-cta marker-hidden"></span>')
+        if st.button("🔒 Salvar Nova Senha", key=f"btn_save_pass_{prest_id}", use_container_width=True):
+            if not s_atual.strip() or not s_nova.strip() or not s_conf.strip():
+                st.warning("Preencha os três campos de senha.")
+            elif not verificar_senha(s_atual.strip(), prest.get("senha_hash") or ""):
+                st.error("A senha atual informada está incorreta.")
+            elif len(s_nova.strip()) < 4:
+                st.warning("A nova senha deve ter pelo menos 4 caracteres.")
+            elif s_nova.strip() != s_conf.strip():
+                st.error("A confirmação da nova senha não confere.")
+            else:
+                try:
+                    supabase.table("vistorias_prestadores").update(
+                        {
+                            "senha_hash": hash_senha(s_nova.strip()),
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                    ).eq("id", prest_id).execute()
+                    limpar_cache_prestadores()
+                    st.session_state.aviso_sucesso = "Senha alterada com sucesso!"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao alterar senha: {e}")
+
+
 def tela_perfil():
+    if eh_modo_prestador():
+        tela_perfil_prestador()
+        return
+
     mostrar_aviso_pendente()
     render_html('<div class="cv-day-summary-slim">👤 Meu Perfil & Ponto Base</div>')
 
@@ -6160,7 +6612,7 @@ def tela_perfil():
 
 
 # =========================================================
-# RESUMO POR EMPRESA (COM NOME VISÍVEL) E CALENDÁRIO MENSAL
+# RESUMO POR EMPRESA E CALENDÁRIO MENSAL
 # =========================================================
 def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
     hoje = hoje_br()
@@ -6546,27 +6998,39 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
 
 
 # =========================================================
-# TELA 2: AGENDA (LIMPA, BOTÃO ➕ HORÁRIO EXTRA + GAVETAS)
+# TELA 2: AGENDA (ADM COMPLETO | PRESTADOR SOMENTE SUAS OS)
 # =========================================================
 def tela_agenda():
     mostrar_aviso_pendente()
 
+    modo_prest = eh_modo_prestador()
+    nome_prest_logado = (st.session_state.get("prestador_logado_nome") or "").strip().lower()
     hoje = hoje_br()
     amanha = hoje + timedelta(days=1)
 
-    ponto_base = (carregar_perfil().get("ponto_base") or "").strip()
+    prestadores = carregar_prestadores()
+    nomes_prestadores = listar_nomes_prestadores(prestadores)
+    ponto_base = obter_ponto_base_ativo(prestadores)
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
-    nomes_prestadores = listar_nomes_prestadores()
     feriados = carregar_feriados()
-    todos_agendamentos = carregar_agendamentos(apenas_agendadas=False)
+    todos_agendamentos_geral = carregar_agendamentos(apenas_agendadas=False)
 
-    if get_gcal_service() and (time_mod.time() - st.session_state.gcal_ultima_sync > 600):
-        ok_auto, _ = sincronizar_google_agenda(mapa_empresas=mapa_empresas, todos_ags_cache=todos_agendamentos)
+    if (not modo_prest) and get_gcal_service() and (time_mod.time() - st.session_state.gcal_ultima_sync > 600):
+        ok_auto, _ = sincronizar_google_agenda(mapa_empresas=mapa_empresas, todos_ags_cache=todos_agendamentos_geral)
         st.session_state.gcal_ultima_sync = time_mod.time()
         if ok_auto:
-            todos_agendamentos = carregar_agendamentos(apenas_agendadas=False)
+            todos_agendamentos_geral = carregar_agendamentos(apenas_agendadas=False)
+
+    if modo_prest:
+        todos_agendamentos = [
+            ag for ag in todos_agendamentos_geral
+            if (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip().lower() == nome_prest_logado
+            and ag.get("status") != "Frustrada"
+        ]
+    else:
+        todos_agendamentos = todos_agendamentos_geral
 
     atrasadas_ou_frustradas = [
         ag for ag in todos_agendamentos
@@ -6603,41 +7067,42 @@ def tela_agenda():
                     st.session_state.cal_ano = amanha.year
                 st.rerun()
 
-    u1, u2 = st.columns([4.5, 0.7])
-    with u1:
-        render_html('<span class="cv-util-row-marker marker-hidden"></span>')
-        render_html('<span class="marker-hero-cta marker-hidden"></span>')
-        if st.button("+ Novo Agendamento", key="btn_open_modal_novo_ag", use_container_width=True):
-            if st.session_state.agenda_filtro == "Amanhã":
-                data_def = proximo_dia_util_atendimento(amanha, feriados=feriados)
-            elif st.session_state.agenda_filtro == "Calendário":
-                data_def = proximo_dia_util_atendimento(st.session_state.cal_data_selecionada or hoje, feriados=feriados)
-            else:
-                data_def = proximo_dia_util_atendimento(hoje, feriados=feriados)
-            modal_novo_agendamento(
-                data_def,
-                mapa_empresas,
-                nomes_empresas,
-                nomes_prestadores,
-                todos_agendamentos,
-                feriados,
-                ponto_base,
-                nonce=proximo_nonce(),
-            )
-    with u2:
-        if st.button("🔄", key="btn_sync_gcal", help="Sincronizar agora com Google Agenda", use_container_width=True):
-            ok_sync, msg_sync = sincronizar_google_agenda(mapa_empresas=mapa_empresas, todos_ags_cache=todos_agendamentos)
-            st.session_state.gcal_ultima_sync = time_mod.time()
-            if ok_sync:
-                st.session_state.aviso_sucesso = msg_sync
-            else:
-                st.session_state.aviso_alerta = msg_sync
-            st.rerun()
+    if not modo_prest:
+        u1, u2 = st.columns([4.5, 0.7])
+        with u1:
+            render_html('<span class="cv-util-row-marker marker-hidden"></span>')
+            render_html('<span class="marker-hero-cta marker-hidden"></span>')
+            if st.button("+ Novo Agendamento", key="btn_open_modal_novo_ag", use_container_width=True):
+                if st.session_state.agenda_filtro == "Amanhã":
+                    data_def = proximo_dia_util_atendimento(amanha, feriados=feriados)
+                elif st.session_state.agenda_filtro == "Calendário":
+                    data_def = proximo_dia_util_atendimento(st.session_state.cal_data_selecionada or hoje, feriados=feriados)
+                else:
+                    data_def = proximo_dia_util_atendimento(hoje, feriados=feriados)
+                modal_novo_agendamento(
+                    data_def,
+                    mapa_empresas,
+                    nomes_empresas,
+                    nomes_prestadores,
+                    todos_agendamentos_geral,
+                    feriados,
+                    ponto_base,
+                    nonce=proximo_nonce(),
+                )
+        with u2:
+            if st.button("🔄", key="btn_sync_gcal", help="Sincronizar agora com Google Agenda", use_container_width=True):
+                ok_sync, msg_sync = sincronizar_google_agenda(mapa_empresas=mapa_empresas, todos_ags_cache=todos_agendamentos_geral)
+                st.session_state.gcal_ultima_sync = time_mod.time()
+                if ok_sync:
+                    st.session_state.aviso_sucesso = msg_sync
+                else:
+                    st.session_state.aviso_alerta = msg_sync
+                st.rerun()
 
     if st.session_state.agenda_filtro == "Atrasadas":
-        render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas / Frustradas • {len(atrasadas_ou_frustradas)} atendimento(s)</div>')
+        render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas • {len(atrasadas_ou_frustradas)} atendimento(s)</div>')
         if not atrasadas_ou_frustradas:
-            st.success("Nenhum atendimento atrasado ou frustrado no momento!")
+            st.success("Nenhum atendimento atrasado no momento!")
             return
         dists_atraso = calcular_distancias_em_lote(ponto_base, atrasadas_ou_frustradas)
         for ag in atrasadas_ou_frustradas:
@@ -6645,7 +7110,7 @@ def tela_agenda():
                 ag,
                 mapa_empresas,
                 nomes_empresas,
-                nomes_prestadores,
+                prestadores,
                 feriados,
                 prefixo="ag_atraso",
                 ponto_base=ponto_base,
@@ -6655,7 +7120,7 @@ def tela_agenda():
         return
 
     if st.session_state.agenda_filtro == "Calendário":
-        filtro_emp = st.session_state.get("cal_filtro_emp")
+        filtro_emp = None if modo_prest else st.session_state.get("cal_filtro_emp")
         render_calendario_mensal(todos_agendamentos, mapa_empresas, filtro_emp=filtro_emp, feriados=feriados)
 
         if filtro_emp:
@@ -6678,7 +7143,7 @@ def tela_agenda():
                 if not vists_f:
                     st.info("Nenhum serviço concluído encontrado para este filtro.")
                 else:
-                    mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(todos_agendamentos)
+                    mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(todos_agendamentos_geral)
                     for v in vists_f:
                         _render_card_os_concluida(
                             v,
@@ -6711,7 +7176,7 @@ def tela_agenda():
                             ag,
                             mapa_empresas,
                             nomes_empresas,
-                            nomes_prestadores,
+                            prestadores,
                             feriados,
                             prefixo="cal_emp_flt",
                             ponto_base=ponto_base,
@@ -6737,16 +7202,22 @@ def tela_agenda():
     pendentes_com_dist = [(ag, d) for ag, d in todos_com_dist if agendamento_ativo(ag)]
     id_mais_proximo = pendentes_com_dist[0][0]["id"] if pendentes_com_dist else None
     dist_mais_proximo = pendentes_com_dist[0][1] if pendentes_com_dist else None
-    horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos, data_ref_iso, feriados=feriados)
+    horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos_geral, data_ref_iso, feriados=feriados)
     fer_ref = obter_feriado_data(data_ref, feriados)
     fer_ref_fechado = bool(fer_ref and not fer_ref.get("trabalhar"))
 
-    render_html(
-        f'<div class="cv-day-summary-slim">📅 {DIAS_SEMANA_COMPLETO[data_ref.weekday()]}, {data_ref.strftime("%d/%m")} • '
-        f'{len(ags_do_dia)} agendado(s) • {len(horarios_disponiveis)} livre(s)</div>'
-    )
+    if modo_prest:
+        render_html(
+            f'<div class="cv-day-summary-slim">📅 {DIAS_SEMANA_COMPLETO[data_ref.weekday()]}, {data_ref.strftime("%d/%m")} • '
+            f'{len(ags_do_dia)} atendimento(s)</div>'
+        )
+    else:
+        render_html(
+            f'<div class="cv-day-summary-slim">📅 {DIAS_SEMANA_COMPLETO[data_ref.weekday()]}, {data_ref.strftime("%d/%m")} • '
+            f'{len(ags_do_dia)} agendado(s) • {len(horarios_disponiveis)} livre(s)</div>'
+        )
 
-    if fer_ref:
+    if (not modo_prest) and fer_ref:
         trab_ref = bool(fer_ref.get("trabalhar"))
         eh_rec_ref = bool(fer_ref.get("recorrente"))
         ver_f_ref = st.session_state.form_fer_ver
@@ -6809,10 +7280,9 @@ def tela_agenda():
                 st.session_state.aviso_sucesso = f"Feriado '{fer_ref.get('descricao', '')}' removido."
                 st.rerun()
 
-    # Horários livres do dia + botão ➕ para liberar horários extras (+1h30)
-    if data_ref.weekday() != 6 and (not fer_ref_fechado):
-        qtd_ex_dia = obter_qtd_extras_dia(todos_agendamentos, data_ref_iso)
-        prox_ex_dia = proximo_horario_extra_dia(todos_agendamentos, data_ref_iso)
+    if (not modo_prest) and data_ref.weekday() != 6 and (not fer_ref_fechado):
+        qtd_ex_dia = obter_qtd_extras_dia(todos_agendamentos_geral, data_ref_iso)
+        prox_ex_dia = proximo_horario_extra_dia(todos_agendamentos_geral, data_ref_iso)
         c_sl, c_ex = st.columns([3.7, 1.3])
         with c_sl:
             render_html('<span class="cv-slots-extra-marker marker-hidden"></span>')
@@ -6837,7 +7307,9 @@ def tela_agenda():
                 )
 
     if not ags_do_dia:
-        if data_ref.weekday() == 6:
+        if modo_prest:
+            st.info("Nenhum atendimento transferido para você neste dia.")
+        elif data_ref.weekday() == 6:
             st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado).")
         elif fer_ref_fechado:
             st.info("Dia bloqueado como feriado. Ative a chave acima se desejar liberar o atendimento nesta data.")
@@ -6849,7 +7321,7 @@ def tela_agenda():
                 ag,
                 mapa_empresas,
                 nomes_empresas,
-                nomes_prestadores,
+                prestadores,
                 feriados,
                 prefixo=f"dia_{data_ref_iso}",
                 ponto_base=ponto_base,
@@ -6858,11 +7330,8 @@ def tela_agenda():
                 mostrar_data=False,
             )
 
-    # GAVETAS RECOLHIDAS NO FINAL DA TELA (AGENDA LIMPA)
-    render_html('<div class="cv-card-sep"></div>')
-    render_resumo_por_empresa(todos_agendamentos, mapa_empresas)
-
     if ponto_base and ags_do_dia:
+        render_html('<div class="cv-card-sep"></div>')
         if dist_mais_proximo:
             aprox_m = "~" if dist_mais_proximo.get("estimada") else ""
             titulo_gaveta = f"🧭 Distância do Ponto Base • Mais próximo: {aprox_m}{fmt_km(dist_mais_proximo['km'])} (~{fmt_tempo(dist_mais_proximo['minutos'])})"
@@ -6892,52 +7361,54 @@ def tela_agenda():
                     f'<span class="cv-badge-amber">⚠️ {motivo}</span></div>'
                 )
             render_html("".join(linhas_rota))
-            if horarios_preenchidos:
+            if (not modo_prest) and horarios_preenchidos:
                 st.caption(f"Horários preenchidos: {', '.join(horarios_preenchidos)}")
 
-    if (not fer_ref) and data_ref.weekday() != 6:
-        ver_f_ref = st.session_state.form_fer_ver
-        with st.expander(f"🚫 Marcar {data_ref.strftime('%d/%m')} como folga ou feriado", expanded=False):
-            render_html('<span class="cv-fer-expander-marker marker-hidden"></span>')
-            nf_desc_d = st.text_input(
-                "Motivo (feriado, ponto facultativo ou folga)",
-                placeholder="Ex: Recesso, Feriado Municipal, Folga técnica",
-                key=f"nf_dia_desc_{data_ref_iso}_{ver_f_ref}",
-            )
-            nf_rec_d = st.checkbox(
-                "Repetir todo ano nesta data",
-                value=False,
-                key=f"nf_dia_rec_{data_ref_iso}_{ver_f_ref}",
-            )
-            if st.button(
-                f"🚫 Bloquear {data_ref.strftime('%d/%m/%Y')}",
-                key=f"nf_dia_btn_{data_ref_iso}_{ver_f_ref}",
-                type="primary",
-                use_container_width=True,
-            ):
-                if not nf_desc_d.strip():
-                    st.warning("Informe o motivo da folga ou feriado.")
-                else:
-                    payload_fd = {
-                        "descricao": nf_desc_d.strip(),
-                        "recorrente": bool(nf_rec_d),
-                        "dia": data_ref.day if nf_rec_d else None,
-                        "mes": data_ref.month if nf_rec_d else None,
-                        "data_especifica": None if nf_rec_d else data_ref_iso,
-                        "trabalhar": False,
-                    }
-                    try:
-                        supabase.table("vistorias_feriados").insert(payload_fd).execute()
-                        limpar_cache_feriados()
-                        st.session_state.form_fer_ver += 1
-                        st.session_state.aviso_sucesso = f"Dia {data_ref.strftime('%d/%m/%Y')} bloqueado ({nf_desc_d.strip()})!"
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro ao bloquear data: {e}")
+    if not modo_prest:
+        render_resumo_por_empresa(todos_agendamentos_geral, mapa_empresas)
+        if (not fer_ref) and data_ref.weekday() != 6:
+            ver_f_ref = st.session_state.form_fer_ver
+            with st.expander(f"🚫 Marcar {data_ref.strftime('%d/%m')} como folga ou feriado", expanded=False):
+                render_html('<span class="cv-fer-expander-marker marker-hidden"></span>')
+                nf_desc_d = st.text_input(
+                    "Motivo (feriado, ponto facultativo ou folga)",
+                    placeholder="Ex: Recesso, Feriado Municipal, Folga técnica",
+                    key=f"nf_dia_desc_{data_ref_iso}_{ver_f_ref}",
+                )
+                nf_rec_d = st.checkbox(
+                    "Repetir todo ano nesta data",
+                    value=False,
+                    key=f"nf_dia_rec_{data_ref_iso}_{ver_f_ref}",
+                )
+                if st.button(
+                    f"🚫 Bloquear {data_ref.strftime('%d/%m/%Y')}",
+                    key=f"nf_dia_btn_{data_ref_iso}_{ver_f_ref}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    if not nf_desc_d.strip():
+                        st.warning("Informe o motivo da folga ou feriado.")
+                    else:
+                        payload_fd = {
+                            "descricao": nf_desc_d.strip(),
+                            "recorrente": bool(nf_rec_d),
+                            "dia": data_ref.day if nf_rec_d else None,
+                            "mes": data_ref.month if nf_rec_d else None,
+                            "data_especifica": None if nf_rec_d else data_ref_iso,
+                            "trabalhar": False,
+                        }
+                        try:
+                            supabase.table("vistorias_feriados").insert(payload_fd).execute()
+                            limpar_cache_feriados()
+                            st.session_state.form_fer_ver += 1
+                            st.session_state.aviso_sucesso = f"Dia {data_ref.strftime('%d/%m/%Y')} bloqueado ({nf_desc_d.strip()})!"
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro ao bloquear data: {e}")
 
 
 # =========================================================
-# TELA 3: OS (CONCLUÍDAS E PENDENTES COM MODAIS FLUTUANTES)
+# TELA 3: OS (ADM COMPLETO | PRESTADOR SEM VALORES/FINANCEIRO)
 # =========================================================
 def _render_card_os_concluida(
     v: dict,
@@ -6949,6 +7420,7 @@ def _render_card_os_concluida(
     mapa_wa_id: dict = None,
     mapa_wa_placa: dict = None,
 ):
+    modo_prest = eh_modo_prestador()
     st_pg = v.get("status_pagamento", "Pendente")
     badge = "cv-badge-green" if st_pg == "Recebido" else ("cv-badge-amber" if st_pg == "Sem Cobrança" else "cv-badge-purple")
     valor_str = "Sem cobrança" if st_pg == "Sem Cobrança" else fmt_moeda(v.get("valor", 0))
@@ -6959,26 +7431,32 @@ def _render_card_os_concluida(
     uid = f"{prefixo}_{v['id']}"
 
     oferta_html = ""
-    if eh_servico_vistoria(v, mapa_empresas):
+    if (not modo_prest) and eh_servico_vistoria(v, mapa_empresas):
         tel_cli = buscar_whatsapp_os(v, mapa_wa_id or {}, mapa_wa_placa or {})
         msg_oferta = mensagem_oferta_rastreador(v.get("cliente_nome", ""), v.get("veiculo", ""), v.get("placa", ""), v.get("data_vistoria", ""))
         wa_oferta_url = link_whatsapp_com_fallback(tel_cli, msg_oferta)
         oferta_html = f'<div class="cv-card-links-row"><a class="wa-btn-wide" href="{wa_oferta_url}" target="_blank">💬 Oferta Rastreador (R$ 40)</a></div>'
+
+    if modo_prest:
+        badges_dir = '<span class="cv-badge-green">✅ Concluída</span>'
+        linha_sub = f"{cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))}"
+        lbl_btn_det = "📷 Ver detalhes / foto"
+    else:
+        badges_dir = f'<span class="cv-badge-prest">👷 {esc(prest_v)}</span><span class="{badge}">{esc(st_pg)}</span>'
+        linha_sub = (
+            f"{cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} • "
+            f"<strong style='color:var(--text);'>{valor_str}</strong>"
+        )
+        lbl_btn_det = "📋 Ver foto / PDF / Editar"
 
     render_html(
         f"""
         <div class="cv-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="cv-card-title">OS #{v['id']} • {esc(v['veiculo'])} ({esc(v['placa'])})</span>
-                <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                    <span class="cv-badge-prest">👷 {esc(prest_v)}</span>
-                    <span class="{badge}">{esc(st_pg)}</span>
-                </div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">{badges_dir}</div>
             </div>
-            <div class="cv-card-sub">
-                {cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} •
-                <strong style="color:var(--text);">{valor_str}</strong>
-            </div>
+            <div class="cv-card-sub">{linha_sub}</div>
             {end_txt}
             {oferta_html}
         </div>
@@ -6986,7 +7464,7 @@ def _render_card_os_concluida(
     )
 
     render_html('<span class="marker-drawer marker-hidden"></span>')
-    if st.button("📋 Ver foto / PDF / Editar", key=f"btn_open_modal_{uid}", use_container_width=True):
+    if st.button(lbl_btn_det, key=f"btn_open_modal_{uid}", use_container_width=True):
         modal_detalhes_os(
             v,
             mapa_empresas,
@@ -7002,55 +7480,77 @@ def _render_card_os_concluida(
 def tela_ordem_servico():
     mostrar_aviso_pendente()
 
-    ponto_base = (carregar_perfil().get("ponto_base") or "").strip()
+    modo_prest = eh_modo_prestador()
+    nome_prest_logado = (st.session_state.get("prestador_logado_nome") or "").strip().lower()
+    prestadores = carregar_prestadores()
+    nomes_prestadores = listar_nomes_prestadores(prestadores)
+    ponto_base = obter_ponto_base_ativo(prestadores)
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
-    nomes_prestadores = listar_nomes_prestadores()
     feriados = carregar_feriados()
     hoje = hoje_br()
 
-    todos_ags = carregar_agendamentos(apenas_agendadas=False)
-    mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(todos_ags)
+    todos_ags_geral = carregar_agendamentos(apenas_agendadas=False)
+    mapa_wa_id, mapa_wa_placa = mapear_whatsapps_agendamentos(todos_ags_geral)
+
+    if modo_prest:
+        todos_ags = [
+            a for a in todos_ags_geral
+            if (a.get("prestador_nome") or PRESTADOR_PADRAO).strip().lower() == nome_prest_logado
+            and a.get("status") != "Frustrada"
+        ]
+    else:
+        todos_ags = todos_ags_geral
+
     agendadas = [a for a in todos_ags if agendamento_ativo(a)]
     atrasadas_frust = [a for a in todos_ags if a.get("status") == "Frustrada" or agendamento_esta_atrasado(a)]
 
-    at1, at2 = st.columns(2)
-    with at1:
-        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-        render_html('<span class="marker-hero-cta marker-hidden"></span>')
-        if st.button("+ Novo Agendamento", key="atalho_os_novo_ag", use_container_width=True):
-            modal_novo_agendamento(
-                proximo_dia_util_atendimento(hoje, feriados=feriados),
-                mapa_empresas,
-                nomes_empresas,
-                nomes_prestadores,
-                todos_ags,
-                feriados,
-                ponto_base,
-                nonce=proximo_nonce(),
-            )
-    with at2:
-        render_html('<span class="marker-lavender marker-hidden"></span>')
-        if st.button("+ Lançar OS Avulsa", key="btn_open_os_avulsa", use_container_width=True):
-            modal_finalizar_os(
-                mapa_empresas,
-                nomes_empresas,
-                nomes_prestadores,
-                ponto_base=ponto_base,
-                nonce=proximo_nonce(),
-                ag=None,
-            )
+    if not modo_prest:
+        at1, at2 = st.columns(2)
+        with at1:
+            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+            render_html('<span class="marker-hero-cta marker-hidden"></span>')
+            if st.button("+ Novo Agendamento", key="atalho_os_novo_ag", use_container_width=True):
+                modal_novo_agendamento(
+                    proximo_dia_util_atendimento(hoje, feriados=feriados),
+                    mapa_empresas,
+                    nomes_empresas,
+                    nomes_prestadores,
+                    todos_ags_geral,
+                    feriados,
+                    ponto_base,
+                    nonce=proximo_nonce(),
+                )
+        with at2:
+            render_html('<span class="marker-lavender marker-hidden"></span>')
+            if st.button("+ Lançar OS Avulsa", key="btn_open_os_avulsa", use_container_width=True):
+                modal_finalizar_os(
+                    mapa_empresas,
+                    nomes_empresas,
+                    nomes_prestadores,
+                    ponto_base=ponto_base,
+                    nonce=proximo_nonce(),
+                    ag=None,
+                )
 
     termo_os = st.text_input(
         "Pesquisar OS",
-        placeholder="🔍 Pesquisar veículo, placa, cliente, prestador, empresa ou nº da OS...",
+        placeholder="🔍 Pesquisar veículo, placa, cliente, empresa ou nº da OS...",
         label_visibility="collapsed",
         key="busca_os_inteligente",
     ).strip()
 
+    def _filtrar_vists_perfil(lista_v: list) -> list:
+        if not modo_prest:
+            return lista_v
+        return [
+            v for v in lista_v
+            if (v.get("prestador_nome") or PRESTADOR_PADRAO).strip().lower() == nome_prest_logado
+        ]
+
     if termo_os:
-        vistorias = carregar_vistorias()
+        vistorias = _filtrar_vists_perfil(carregar_vistorias())
         ags_encontradas = [a for a in todos_ags if a.get("status") in ("Agendada", "Pré-agendada", "Frustrada") and corresponde_busca(a, termo_os)]
         os_encontradas = [v for v in vistorias if corresponde_busca(v, termo_os)]
         total_achados = len(ags_encontradas) + len(os_encontradas)
@@ -7061,13 +7561,13 @@ def tela_ordem_servico():
         )
 
         if total_achados == 0:
-            st.info(f"Nenhuma OS encontrada com '{termo_os}'. Tente outro trecho de placa, veículo ou cliente.")
+            st.info(f"Nenhuma OS encontrada com '{termo_os}'.")
         else:
             if ags_encontradas:
                 st.markdown(f"#### 📌 Agendadas / Pendentes ({len(ags_encontradas)})")
                 dists_busca = calcular_distancias_em_lote(ponto_base, ags_encontradas)
                 for ag in ags_encontradas:
-                    render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_busca", ponto_base=ponto_base, dist_info=dists_busca.get(ag["id"]), mostrar_data=True)
+                    render_card_agendamento(ag, mapa_empresas, nomes_empresas, prestadores, feriados, prefixo="os_busca", ponto_base=ponto_base, dist_info=dists_busca.get(ag["id"]), mostrar_data=True)
             if os_encontradas:
                 st.markdown(f"#### ✅ Concluídas ({len(os_encontradas)})")
                 for v in os_encontradas:
@@ -7097,7 +7597,7 @@ def tela_ordem_servico():
                 st.rerun()
 
     if st.session_state.os_subaba == "OS do Dia":
-        vistorias = carregar_vistorias(hoje.year, hoje.month)
+        vistorias = _filtrar_vists_perfil(carregar_vistorias(hoje.year, hoje.month))
         ags_hoje = [a for a in todos_ags if str(a.get("data_agendamento", ""))[:10] == hoje.isoformat() and a.get("status") in ("Agendada", "Pré-agendada", "Frustrada")]
         concl_hoje = [v for v in vistorias if str(v.get("data_vistoria", ""))[:10] == hoje.isoformat()]
         render_html(f'<div class="cv-day-summary-slim">📌 OS de Hoje ({hoje.strftime("%d/%m")}) • {len(ags_hoje)} pendente(s) • {len(concl_hoje)} concluída(s)</div>')
@@ -7109,7 +7609,7 @@ def tela_ordem_servico():
             ordenados_h = sorted([(a["id"], dists_hoje[a["id"]]) for a in ags_hoje if a["id"] in dists_hoje and agendamento_ativo(a)], key=lambda x: x[1]["km"])
             id_prox_h = ordenados_h[0][0] if ordenados_h else None
             for ag in ags_hoje:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_hoje", ponto_base=ponto_base, dist_info=dists_hoje.get(ag["id"]), eh_mais_proximo=(ag["id"] == id_prox_h), mostrar_data=False)
+                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prestadores, feriados, prefixo="os_hoje", ponto_base=ponto_base, dist_info=dists_hoje.get(ag["id"]), eh_mais_proximo=(ag["id"] == id_prox_h), mostrar_data=False)
 
         if concl_hoje:
             st.markdown(f"#### ✅ Concluídas Hoje ({len(concl_hoje)})")
@@ -7124,19 +7624,19 @@ def tela_ordem_servico():
         else:
             dists_prox = calcular_distancias_em_lote(ponto_base, proximas)
             for ag in proximas:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_prox", ponto_base=ponto_base, dist_info=dists_prox.get(ag["id"]), mostrar_data=True)
+                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prestadores, feriados, prefixo="os_prox", ponto_base=ponto_base, dist_info=dists_prox.get(ag["id"]), mostrar_data=True)
 
     elif st.session_state.os_subaba == "Atrasadas / Frustradas":
-        render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas ou Frustradas • {len(atrasadas_frust)} pendência(s)</div>')
+        render_html(f'<div class="cv-day-summary-slim">⚠️ Atrasadas • {len(atrasadas_frust)} pendência(s)</div>')
         if not atrasadas_frust:
-            st.success("Nenhuma Ordem de Serviço atrasada ou frustrada!")
+            st.success("Nenhuma Ordem de Serviço atrasada!")
         else:
             dists_af = calcular_distancias_em_lote(ponto_base, atrasadas_frust)
             for ag in atrasadas_frust:
-                render_card_agendamento(ag, mapa_empresas, nomes_empresas, nomes_prestadores, feriados, prefixo="os_atraso", ponto_base=ponto_base, dist_info=dists_af.get(ag["id"]), mostrar_data=True)
+                render_card_agendamento(ag, mapa_empresas, nomes_empresas, prestadores, feriados, prefixo="os_atraso", ponto_base=ponto_base, dist_info=dists_af.get(ag["id"]), mostrar_data=True)
 
     else:
-        vistorias = carregar_vistorias()
+        vistorias = _filtrar_vists_perfil(carregar_vistorias())
         render_html(f'<div class="cv-day-summary-slim">🗂️ Histórico de Ordens de Serviço • {len(vistorias)} registro(s)</div>')
         if not vistorias:
             st.info("Nenhuma Ordem de Serviço concluída ainda.")
@@ -7146,7 +7646,7 @@ def tela_ordem_servico():
 
 
 # =========================================================
-# TELA 4: EMPRESAS PARCEIRAS & PRESTADORES (COM MODAIS)
+# TELA 4: EMPRESAS PARCEIRAS & PRESTADORES (ADM)
 # =========================================================
 def tela_empresas():
     mostrar_aviso_pendente()
@@ -7190,10 +7690,13 @@ def tela_empresas():
             ativo_p = p.get("ativo", True) is not False
             wa_url = link_whatsapp(p.get("whatsapp", ""))
             wa_html = f'<a class="wa-btn" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
+            usuario_p = (p.get("usuario") or "").strip()
+            tem_senha_p = bool((p.get("senha_hash") or "").strip())
 
             if eh_adm:
                 rep_txt = "Equipe Interna (ADM)"
                 badge_p = '<span class="cv-badge-purple">🛡️ Padrão ADM</span>'
+                login_badge = ""
             else:
                 val_r = float(p.get("valor_repasse") or 0.0)
                 rep_txt = (
@@ -7202,6 +7705,10 @@ def tela_empresas():
                     else f"Repasse: {fmt_moeda(val_r)} fixo por OS"
                 )
                 badge_p = '<span class="cv-badge-green">Ativo</span>' if ativo_p else '<span class="cv-badge-amber">Inativo</span>'
+                if usuario_p and tem_senha_p:
+                    login_badge = f'<span class="cv-badge-prest">🔑 Login: {esc(usuario_p)}</span>'
+                else:
+                    login_badge = '<span class="cv-badge-amber">⚠️ Sem login</span>'
 
             render_html(
                 f"""
@@ -7212,6 +7719,7 @@ def tela_empresas():
                             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;">
                                 {badge_p}
                                 <span class="cv-badge-amber">{esc(p.get('especialidade') or 'Ambos')}</span>
+                                {login_badge}
                             </div>
                             <div class="cv-card-sub">{esc(rep_txt)}</div>
                         </div>
@@ -7221,7 +7729,7 @@ def tela_empresas():
                 """
             )
             render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("⚙️ Editar prestador", key=f"btn_ed_prest_{p.get('id') or nome_p}", use_container_width=True):
+            if st.button("⚙️ Editar prestador / acesso", key=f"btn_ed_prest_{p.get('id') or nome_p}", use_container_width=True):
                 modal_prestador(p, nonce=proximo_nonce())
             render_html('<div class="cv-card-sep"></div>')
         return
@@ -7248,7 +7756,7 @@ def tela_empresas():
         tipos_label = emp.get("tipo_vistoria") or opcoes_por_categoria(cat_emp)[0]
 
         if cat_emp == "Ambos":
-            cat_badge = '<span class="cv-badge-purple">🔄 Vistoria e Rastreamento</span>'
+            cat_badge = '<span class="cv-badge-combo">🔄 Vistoria e Rastreamento</span>'
         elif cat_emp == "Rastreamento":
             cat_badge = '<span class="cv-badge-red">📡 Rastreamento</span>'
         else:
@@ -7289,7 +7797,7 @@ def tela_empresas():
 
 
 # =========================================================
-# TELA 5: FINANCEIRO (BOTÃO RECOLHIDO DE PRESTADORES + MODAIS)
+# TELA 5: FINANCEIRO (PAINEL DE FILTRO: TODOS / ADM / PRESTADOR)
 # =========================================================
 def tela_financeiro():
     mostrar_aviso_pendente()
@@ -7318,26 +7826,67 @@ def tela_financeiro():
 
     ponto_base = (carregar_perfil().get("ponto_base") or "").strip()
     vistorias_mes_todas = carregar_vistorias(st.session_state.fin_ano, st.session_state.fin_mes)
-    vistorias = [v for v in vistorias_mes_todas if v.get("status_pagamento") != "Sem Cobrança"]
 
     empresas = carregar_empresas()
     nomes_empresas = [e["nome"] for e in empresas]
     mapa_empresas = {e["nome"]: e for e in empresas}
     dias_pgto = {e["nome"]: int(e.get("dia_pagamento") or 15) for e in empresas}
+
     prestadores = carregar_prestadores()
     nomes_prestadores = listar_nomes_prestadores(prestadores)
+    mapa_prest = {(p.get("nome") or "").strip(): p for p in prestadores if (p.get("nome") or "").strip()}
 
+    # Monta opções do filtro direto: Todos | AD Rastreamento ADM | Prestadores
+    opcoes_filtro_prest = ["Todos", PRESTADOR_PADRAO]
+    for p in prestadores:
+        np = (p.get("nome") or "").strip()
+        if np and np not in opcoes_filtro_prest:
+            opcoes_filtro_prest.append(np)
+    for v in vistorias_mes_todas:
+        np = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+        if np and np not in opcoes_filtro_prest:
+            opcoes_filtro_prest.append(np)
+
+    if st.session_state.fin_filtro_prest not in opcoes_filtro_prest:
+        st.session_state.fin_filtro_prest = "Todos"
+
+    filtro_sel = st.selectbox(
+        "👷 Filtrar Financeiro por Responsável",
+        opcoes_filtro_prest,
+        index=opcoes_filtro_prest.index(st.session_state.fin_filtro_prest),
+        key="fin_sel_responsavel",
+    )
+    if filtro_sel != st.session_state.fin_filtro_prest:
+        st.session_state.fin_filtro_prest = filtro_sel
+        st.rerun()
+
+    if filtro_sel == "Todos":
+        vists_escopo_todas = vistorias_mes_todas
+    else:
+        vists_escopo_todas = [
+            v for v in vistorias_mes_todas
+            if (v.get("prestador_nome") or PRESTADOR_PADRAO).strip() == filtro_sel
+        ]
+
+    vistorias = [v for v in vists_escopo_todas if v.get("status_pagamento") != "Sem Cobrança"]
     pendentes = [v for v in vistorias if v.get("status_pagamento") != "Recebido"]
     recebidas = [v for v in vistorias if v.get("status_pagamento") == "Recebido"]
     total_pendente = sum(float(v.get("valor") or 0) for v in pendentes)
     total_recebido = sum(float(v.get("valor") or 0) for v in recebidas)
+    total_faturavel = total_pendente + total_recebido
+
+    rotulo_hero = (
+        "💼 Total Líquido a Receber (Geral)"
+        if filtro_sel == "Todos"
+        else f"💼 A Receber • {filtro_sel}"
+    )
 
     render_html(
         f"""
         <div class="cv-hero-purple">
-            <div class="cv-hero-label">💼 Total Líquido a Receber</div>
+            <div class="cv-hero-label">{esc(rotulo_hero)}</div>
             <div class="cv-hero-value">{fmt_moeda(total_pendente)}</div>
-            <div class="cv-hero-sub">{len(vistorias)} Serviços Faturáveis • {len(pendentes)} OS Pendentes</div>
+            <div class="cv-hero-sub">{len(vistorias)} Serviços Faturáveis • {len(pendentes)} OS Pendentes • Total do Mês: {fmt_moeda(total_faturavel)}</div>
             <div class="cv-pill-row">
                 <span class="cv-pill-light">Pendente: {fmt_moeda(total_pendente)}</span>
                 <span class="cv-pill-green">✓ Já Recebido: {fmt_moeda(total_recebido)}</span>
@@ -7346,17 +7895,88 @@ def tela_financeiro():
         """
     )
 
-    render_html('<span class="marker-prest-bar marker-hidden"></span>')
-    if st.button("👷 Repasse / Produção por Prestador ▾", key="btn_open_modal_prest_fin", use_container_width=True):
-        modal_producao_prestador(
-            vistorias_mes_todas,
-            prestadores,
-            mapa_empresas,
-            titulo_mes,
-            st.session_state.fin_ano,
-            st.session_state.fin_mes,
-            nonce=proximo_nonce(),
+    # Divisão separada por Responsável (ADM vs Prestadores)
+    if filtro_sel == "Todos":
+        resumo_resp = {}
+        for v in vistorias_mes_todas:
+            rn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+            p_obj = mapa_prest.get(rn) or {"nome": rn, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
+            info_r = resumo_resp.setdefault(rn, {"qtd": 0, "prod": 0.0, "repasse": 0.0, "eh_adm": rn.lower() == PRESTADOR_PADRAO.lower()})
+            val_os = 0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0)
+            info_r["qtd"] += 1
+            info_r["prod"] += val_os
+            info_r["repasse"] += calcular_repasse_os(val_os, p_obj)
+
+        if resumo_resp:
+            linhas_div = []
+            for rn, inf in sorted(resumo_resp.items(), key=lambda kv: (0 if kv[1]["eh_adm"] else 1, kv[0].lower())):
+                if inf["eh_adm"]:
+                    tag_r = f'<span class="cv-dist-pill">Produção: {fmt_moeda(inf["prod"])}</span>'
+                    icone_r = "🛡️"
+                else:
+                    tag_r = f'<span class="cv-dist-pill-closest">Prod.: {fmt_moeda(inf["prod"])} • Repasse: {fmt_moeda(inf["repasse"])}</span>'
+                    icone_r = "👷"
+                linhas_div.append(
+                    f'<div class="cv-route-item"><div>{icone_r} <strong>{esc(rn)}</strong> '
+                    f'<span style="color:var(--muted);">({inf["qtd"]} OS)</span></div>{tag_r}</div>'
+                )
+            render_html(
+                f"""
+                <div class="cv-prest-summary-box">
+                    <div style="font-size:0.84rem;font-weight:800;color:var(--purple-soft-text);margin-bottom:4px;">
+                        📊 Divisão por Responsável ({esc(titulo_mes)})
+                    </div>
+                    {''.join(linhas_div)}
+                </div>
+                """
+            )
+    else:
+        prest_obj_sel = mapa_prest.get(filtro_sel) or {"nome": filtro_sel, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
+        eh_adm_sel = filtro_sel.lower() == PRESTADOR_PADRAO.lower()
+        total_rep_sel = sum(
+            calcular_repasse_os(0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0), prest_obj_sel)
+            for v in vists_escopo_todas
         )
+        qtd_sem_cob = len(vists_escopo_todas) - len(vistorias)
+        extra_sem_cob = f" (+ {qtd_sem_cob} sem cobrança)" if qtd_sem_cob > 0 else ""
+
+        if eh_adm_sel:
+            titulo_box = f"🛡️ Produção Interna — {filtro_sel}"
+            val_box = fmt_moeda(total_faturavel)
+            sub_box = f"{len(vists_escopo_todas)} serviço(s) no mês{extra_sem_cob}"
+        else:
+            regra_p = (
+                f"{float(prest_obj_sel.get('valor_repasse') or 0):.1f}% por OS"
+                if "percent" in str(prest_obj_sel.get("tipo_repasse") or "").lower()
+                else f"{fmt_moeda(prest_obj_sel.get('valor_repasse') or 0)} fixo por OS"
+            )
+            titulo_box = f"👷 Repasse ao Prestador — {filtro_sel} ({regra_p})"
+            val_box = fmt_moeda(total_rep_sel)
+            sub_box = f"{len(vists_escopo_todas)} serviço(s) no mês{extra_sem_cob} • Produção faturável: {fmt_moeda(total_faturavel)}"
+
+        render_html(
+            f"""
+            <div class="cv-prest-summary-box">
+                <div style="font-size:0.82rem;font-weight:800;color:var(--purple-soft-text);">{esc(titulo_box)}</div>
+                <div class="cv-prest-summary-val">{val_box}</div>
+                <div style="font-size:0.82rem;color:var(--text);">{esc(sub_box)}</div>
+            </div>
+            """
+        )
+
+        if PDF_DISPONIVEL and vists_escopo_todas:
+            pdf_p_bytes = gerar_pdf_prestador(vists_escopo_todas, prest_obj_sel, titulo_mes)
+            nome_arq_p = re.sub(r"\W+", "_", filtro_sel)
+            render_html('<span class="marker-hero-cta marker-hidden"></span>')
+            st.download_button(
+                f"📄 Baixar Laudo PDF de {filtro_sel}",
+                data=pdf_p_bytes,
+                file_name=f"laudo_{nome_arq_p}_{st.session_state.fin_ano}_{st.session_state.fin_mes:02d}.pdf",
+                mime="application/pdf",
+                key=f"dl_fin_laudo_{nome_arq_p}_{st.session_state.fin_ano}_{st.session_state.fin_mes}",
+                type="primary",
+                use_container_width=True,
+            )
 
     st.markdown("#### A Receber por Empresa")
     grupos_pend = {}
@@ -7364,7 +7984,7 @@ def tela_financeiro():
         grupos_pend.setdefault(v["empresa_nome"], []).append(v)
 
     if not grupos_pend:
-        st.info("Nenhum valor pendente de recebimento neste mês.")
+        st.info("Nenhum valor pendente de recebimento para este filtro neste mês.")
     else:
         for emp_nome, lista_os in sorted(grupos_pend.items()):
             qtd = len(lista_os)
@@ -7373,7 +7993,7 @@ def tela_financeiro():
             dia_p = dias_pgto.get(emp_nome, 15)
             badge_cls = "cv-badge-purple" if dia_p == 15 else "cv-badge-red"
             titulo_emp_html = html_titulo_empresa(emp_nome, mapa_empresas)
-            uid_pend = f"pend_{emp_nome}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
+            uid_pend = f"pend_{emp_nome}_{filtro_sel}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
 
             render_html(
                 f"""
@@ -7414,7 +8034,8 @@ def tela_financeiro():
                         )
                     else:
                         if st.button("📄 PDF", key=f"gen_{chave_pdf_p}", use_container_width=True):
-                            st.session_state.pdfs_lote_prontos[chave_pdf_p] = gerar_pdf_lote(lista_os, titulo_mes, emp_nome)
+                            rot_p = emp_nome if filtro_sel == "Todos" else f"{emp_nome} ({filtro_sel})"
+                            st.session_state.pdfs_lote_prontos[chave_pdf_p] = gerar_pdf_lote(lista_os, titulo_mes, rot_p)
                             st.rerun()
 
             render_html('<span class="marker-drawer marker-hidden"></span>')
@@ -7438,7 +8059,7 @@ def tela_financeiro():
         grupos_rec.setdefault(v["empresa_nome"], []).append(v)
 
     if not grupos_rec:
-        st.caption("Nenhuma baixa registrada neste mês ainda.")
+        st.caption("Nenhuma baixa registrada neste mês para este filtro.")
     else:
         for emp_nome, lista_os in sorted(grupos_rec.items()):
             qtd = len(lista_os)
@@ -7447,7 +8068,7 @@ def tela_financeiro():
             datas_rec = [x.get("data_recebimento") for x in lista_os if x.get("data_recebimento")]
             dt_label = fmt_data_curta(max(datas_rec)) if datas_rec else "-"
             titulo_rec_html = html_titulo_empresa(emp_nome, mapa_empresas, titulo_cls="cv-card-green-title")
-            uid_rec = f"rec_{emp_nome}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
+            uid_rec = f"rec_{emp_nome}_{filtro_sel}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
 
             render_html(
                 f"""
@@ -7481,7 +8102,7 @@ def tela_financeiro():
 
     if PDF_DISPONIVEL and vistorias:
         render_html('<div class="cv-card-sep"></div>')
-        chave_pdf_mes = f"pdf_fin_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
+        chave_pdf_mes = f"pdf_fin_{filtro_sel}_{st.session_state.fin_ano}_{st.session_state.fin_mes}"
         if chave_pdf_mes in st.session_state.pdfs_lote_prontos:
             st.download_button(
                 "⬇️ Baixar Relatório Mensal em PDF",
@@ -7493,12 +8114,13 @@ def tela_financeiro():
             )
         else:
             if st.button("📄 Gerar Relatório Mensal em PDF", key=f"gen_{chave_pdf_mes}", use_container_width=True):
-                st.session_state.pdfs_lote_prontos[chave_pdf_mes] = gerar_pdf_lote(vistorias, titulo_mes, "Todas (Financeiro)")
+                rot_fin = "Todas (Financeiro)" if filtro_sel == "Todos" else f"Financeiro ({filtro_sel})"
+                st.session_state.pdfs_lote_prontos[chave_pdf_mes] = gerar_pdf_lote(vistorias, titulo_mes, rot_fin)
                 st.rerun()
 
 
 # =========================================================
-# TELA 6: PDF (FILTRO POR EMPRESA, PRESTADOR E STATUS)
+# TELA 6: PDF (ADM — FILTRO POR EMPRESA, PRESTADOR E STATUS)
 # =========================================================
 def tela_pdf():
     mostrar_aviso_pendente()
@@ -7581,17 +8203,24 @@ def tela_pdf():
 
 
 # =========================================================
-# BARRA SUPERIOR E BARRA INFERIOR FIXA
+# BARRA SUPERIOR E BARRA INFERIOR FIXA (ADM: 6 | PRESTADOR: 3)
 # =========================================================
 def render_barra_inferior():
-    abas = [
-        ("Agenda", "📅  \nAgenda"),
-        ("Ordem de Serviço", "✅  \nOS"),
-        ("Empresas", "🤝  \nEmpresas"),
-        ("Financeiro", "💰  \nFinanceiro"),
-        ("PDF", "📄  \nPDF"),
-        ("Perfil", "👤  \nPerfil"),
-    ]
+    if eh_modo_prestador():
+        abas = [
+            ("Agenda", "📅  \nAgenda"),
+            ("Ordem de Serviço", "✅  \nOS"),
+            ("Perfil", "👤  \nPerfil"),
+        ]
+    else:
+        abas = [
+            ("Agenda", "📅  \nAgenda"),
+            ("Ordem de Serviço", "✅  \nOS"),
+            ("Empresas", "🤝  \nEmpresas"),
+            ("Financeiro", "💰  \nFinanceiro"),
+            ("PDF", "📄  \nPDF"),
+            ("Perfil", "👤  \nPerfil"),
+        ]
     cols_nav = st.columns(len(abas))
     for idx, (col, (chave, rotulo)) in enumerate(zip(cols_nav, abas)):
         with col:
@@ -7610,29 +8239,38 @@ def main():
         tela_login()
         return
 
+    modo_prest = eh_modo_prestador()
+    if modo_prest and st.session_state.pagina not in ("Agenda", "Ordem de Serviço", "Perfil"):
+        st.session_state.pagina = "Agenda"
+
+    titulo_topo = (
+        f"👷 {esc(st.session_state.get('prestador_logado_nome') or 'Prestador')}"
+        if modo_prest
+        else "🚗 Controle de Vistorias"
+    )
+
     top1, top2, top3 = st.columns([3.8, 0.55, 0.95])
     with top1:
-        render_html('<div class="brand-bar cv-top-bar-marker">🚗 Controle de Vistorias</div>')
+        render_html(f'<div class="brand-bar cv-top-bar-marker">{titulo_topo}</div>')
     with top2:
         botao_alternar_tema("app")
     with top3:
         if st.button("🚪 Sair", key="btn_sair_app", use_container_width=True):
-            st.session_state.autenticado = False
-            fechar_paineis_abertos()
-            _limpar_token_url()
+            encerrar_sessao()
             st.rerun()
 
-    render_alerta_armazenamento_90()
+    if not modo_prest:
+        render_alerta_armazenamento_90()
 
     if st.session_state.pagina == "Agenda":
         tela_agenda()
     elif st.session_state.pagina == "Ordem de Serviço":
         tela_ordem_servico()
-    elif st.session_state.pagina == "Empresas":
+    elif st.session_state.pagina == "Empresas" and (not modo_prest):
         tela_empresas()
-    elif st.session_state.pagina == "Financeiro":
+    elif st.session_state.pagina == "Financeiro" and (not modo_prest):
         tela_financeiro()
-    elif st.session_state.pagina == "PDF":
+    elif st.session_state.pagina == "PDF" and (not modo_prest):
         tela_pdf()
     elif st.session_state.pagina == "Perfil":
         tela_perfil()
