@@ -78,6 +78,7 @@ TIPOS_REPASSE_PRESTADOR = ["Fixo", "Percentual (%)"]
 
 DURACAO_ATENDIMENTO_MIN = 90
 HORARIOS_PADRAO = ["07:00", "08:30", "10:00", "13:00", "14:30", "16:00"]
+HORARIOS_EXTRAS_POSSIVEIS = ["17:30", "19:00", "20:30", "22:00"]
 STATUS_ATIVOS = ("Agendada", "Pré-agendada")
 
 COLUNAS_VISTORIA_LEVE = (
@@ -243,6 +244,7 @@ DEFAULTS_SESSAO = {
     "cal_ano": hoje_br().year,
     "cal_data_selecionada": hoje_br(),
     "cal_filtro_emp": None,
+    "horarios_extras_dia": {},
     "form_emp_ver": 0,
     "form_prest_ver": 0,
     "form_ag_ver": 0,
@@ -278,138 +280,149 @@ def proximo_nonce() -> int:
 
 
 # =========================================================
-# TEMA METÁLICO VIBRANTE EM CACHE (MODO CLARO E ESCURO)
+# TEMA METÁLICO EXECUTIVO (ROXO ANODIZADO, CARMESIM E TITÂNIO)
 # =========================================================
 @st.cache_data(show_spinner=False)
 def _gerar_css_tema(modo: str) -> str:
     if modo == "escuro":
         cores = {
-            "bg": "#0B0E17",
-            "surface": "#151926",
-            "surface_soft": "#101420",
-            "border": "#2A3147",
-            "text": "#F5F7FA",
-            "muted": "#9CA8BE",
-            "input_bg": "#0F1320",
-            "purple": "#7C22CE",
+            "bg": "#080B13",
+            "bg_grad": "radial-gradient(circle at 12% 0%, #1B1033 0%, #080B13 48%, #0E0914 100%)",
+            "surface": "#121724",
+            "surface_grad": "linear-gradient(165deg, #181F31 0%, #111623 55%, #0E1320 100%)",
+            "surface_soft": "#0E1320",
+            "border": "#2C354D",
+            "border_shine": "rgba(255, 255, 255, 0.09)",
+            "text": "#F4F6FB",
+            "muted": "#9AA7C0",
+            "input_bg": "#0D111D",
+            "purple": "#7E22CE",
             "purple_hover": "#6B19B8",
-            "purple_grad": "linear-gradient(135deg, #581C87 0%, #7E22CE 48%, #A855F7 100%)",
-            "purple_grad_hover": "linear-gradient(135deg, #4C1575 0%, #6D1AB5 50%, #9333EA 100%)",
-            "hero_cta_grad": "linear-gradient(135deg, #5B178A 0%, #8A1C7C 52%, #DC143C 100%)",
-            "hero_cta_hover": "linear-gradient(135deg, #4B1173 0%, #75156A 52%, #BE123C 100%)",
-            "header_grad": "linear-gradient(135deg, #3B0764 0%, #6B168A 52%, #B91C3C 100%)",
-            "purple_soft_bg": "#26153C",
+            "purple_grad": "linear-gradient(135deg, #340A59 0%, #6817AD 38%, #9333EA 64%, #4C0F7E 100%)",
+            "purple_grad_hover": "linear-gradient(135deg, #2A084A 0%, #581394 40%, #7E22CE 68%, #3F0B6A 100%)",
+            "hero_cta_grad": "linear-gradient(135deg, #320856 0%, #6D148B 36%, #B41246 68%, #DF1B46 100%)",
+            "hero_cta_hover": "linear-gradient(135deg, #270645 0%, #5B1076 38%, #9B0F3C 70%, #C4143B 100%)",
+            "header_grad": "linear-gradient(135deg, #21053B 0%, #4E0F78 36%, #88114A 70%, #B81236 100%)",
+            "purple_soft_bg": "linear-gradient(145deg, #25143B 0%, #1A0F2B 100%)",
+            "purple_soft_solid": "#24143A",
             "purple_soft_text": "#E9D5FF",
-            "purple_soft_border": "#5B21B6",
+            "purple_soft_border": "#6D28D9",
             "red": "#E11D48",
             "red_hover": "#BE123C",
-            "red_grad": "linear-gradient(135deg, #9F1239 0%, #DC143C 52%, #F43F5E 100%)",
-            "red_grad_hover": "linear-gradient(135deg, #881337 0%, #BE123C 52%, #E11D48 100%)",
-            "red_soft_bg": "#3A1220",
+            "red_grad": "linear-gradient(135deg, #6E0922 0%, #B91138 38%, #F43F5E 64%, #880B29 100%)",
+            "red_grad_hover": "linear-gradient(135deg, #5C071B 0%, #9F0E30 40%, #E11D48 68%, #730922 100%)",
+            "red_soft_bg": "#34101D",
             "red_soft_text": "#FDA4AF",
-            "late_card_bg": "#35101A",
+            "late_card_bg": "linear-gradient(160deg, #38111E 0%, #240B14 100%)",
             "late_card_border": "#F43F5E",
             "late_card_text": "#FFE4E6",
             "late_card_sub": "#FDA4AF",
             "green": "#16A34A",
             "green_hover": "#15803D",
-            "green_grad": "linear-gradient(135deg, #15803D 0%, #22C55E 52%, #16A34A 100%)",
-            "green_grad_hover": "linear-gradient(135deg, #166534 0%, #16A34A 52%, #15803D 100%)",
-            "green_card_bg": "#0D291C",
-            "green_card_border": "#1F6E48",
+            "green_grad": "linear-gradient(135deg, #0D5C2B 0%, #169B47 40%, #2AD167 66%, #117535 100%)",
+            "green_grad_hover": "linear-gradient(135deg, #0A4A22 0%, #13823B 42%, #22C55E 68%, #0E612C 100%)",
+            "green_card_bg": "linear-gradient(160deg, #0E2E1F 0%, #091E15 100%)",
+            "green_card_border": "#22784F",
             "green_card_text": "#A7F3D0",
-            "green_badge_bg": "#113A27",
+            "green_badge_bg": "#113B28",
             "green_badge_text": "#6EE7B7",
-            "amber_bg": "#33220B",
+            "amber_bg": "#36240B",
             "amber_text": "#FDE68A",
-            "confirm_bg": "#2B1F0B",
+            "confirm_bg": "#2B1E0A",
             "confirm_border": "#F59E0B",
             "confirm_text": "#FEF3C7",
-            "next_card_bg": "#241B0E",
+            "next_card_bg": "linear-gradient(160deg, #2A1E0E 0%, #1B1309 100%)",
             "next_card_border": "#F59E0B",
             "next_pill_bg": "#452A0C",
             "next_pill_text": "#FCD34D",
             "slate_tile_bg": "#1E293B",
             "slate_tile_text": "#CBD5E1",
-            "total_pill_bg": "#334155",
+            "total_pill_bg": "linear-gradient(135deg, #293449 0%, #475569 55%, #334155 100%)",
             "total_pill_text": "#F8FAFC",
-            "sec_btn_bg": "#1C2133",
-            "sec_btn_text": "#E5E7EB",
-            "sec_btn_border": "#333B54",
+            "sec_btn_bg": "linear-gradient(180deg, #22293D 0%, #181E2E 100%)",
+            "sec_btn_text": "#E6ECF5",
+            "sec_btn_border": "#384360",
             "nav_active_line": "#C084FC",
             "dot_bg": "#E9D5FF",
             "dot_border": "#FFFFFF",
-            "shadow": "0 6px 20px rgba(0, 0, 0, 0.42)",
-            "nav_shadow": "0 -6px 24px rgba(0, 0, 0, 0.55)",
+            "shadow": "0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08)",
+            "nav_shadow": "0 -8px 28px rgba(0, 0, 0, 0.62)",
         }
     else:
         cores = {
-            "bg": "#EEF1F7",
+            "bg": "#E7ECF4",
+            "bg_grad": "linear-gradient(180deg, #E2E8F2 0%, #EDF1F7 45%, #E5EAF3 100%)",
             "surface": "#FFFFFF",
-            "surface_soft": "#F6F7FB",
-            "border": "#DCE2EE",
-            "text": "#181D2B",
-            "muted": "#5E687E",
-            "input_bg": "#F9FAFD",
-            "purple": "#6D1B9E",
-            "purple_hover": "#581482",
-            "purple_grad": "linear-gradient(135deg, #4B1275 0%, #7C1FB5 48%, #9B2CE0 100%)",
-            "purple_grad_hover": "linear-gradient(135deg, #3D0E61 0%, #68179B 50%, #8322C2 100%)",
-            "hero_cta_grad": "linear-gradient(135deg, #4E1278 0%, #891A78 52%, #D41136 100%)",
-            "hero_cta_hover": "linear-gradient(135deg, #3E0D61 0%, #731465 52%, #B50D2D 100%)",
-            "header_grad": "linear-gradient(135deg, #420D6B 0%, #76198D 52%, #CE1135 100%)",
-            "purple_soft_bg": "#F3E8FF",
-            "purple_soft_text": "#581482",
-            "purple_soft_border": "#D8B4FE",
-            "red": "#D41136",
-            "red_hover": "#B00D2C",
-            "red_grad": "linear-gradient(135deg, #9F0B28 0%, #D41136 52%, #F0244D 100%)",
-            "red_grad_hover": "linear-gradient(135deg, #840820 0%, #B40E2D 52%, #D41136 100%)",
+            "surface_grad": "linear-gradient(165deg, #FFFFFF 0%, #F7F9FC 62%, #EEF2F8 100%)",
+            "surface_soft": "#F3F6FB",
+            "border": "#CBD4E4",
+            "border_shine": "rgba(255, 255, 255, 0.92)",
+            "text": "#141A29",
+            "muted": "#535F78",
+            "input_bg": "#F8FAFD",
+            "purple": "#651799",
+            "purple_hover": "#4F117A",
+            "purple_grad": "linear-gradient(135deg, #320856 0%, #6316A1 38%, #8F2CE0 64%, #4B0F7C 100%)",
+            "purple_grad_hover": "linear-gradient(135deg, #270645 0%, #521188 40%, #7A20C4 68%, #3D0B66 100%)",
+            "hero_cta_grad": "linear-gradient(135deg, #330858 0%, #701482 36%, #B4103F 68%, #DF173E 100%)",
+            "hero_cta_hover": "linear-gradient(135deg, #270645 0%, #5C0F6C 38%, #990C35 70%, #C21134 100%)",
+            "header_grad": "linear-gradient(135deg, #260644 0%, #5A1184 38%, #9C1046 72%, #C91034 100%)",
+            "purple_soft_bg": "linear-gradient(145deg, #F6EEFF 0%, #EBD9FF 100%)",
+            "purple_soft_solid": "#F2E6FF",
+            "purple_soft_text": "#4C1075",
+            "purple_soft_border": "#C9A1F8",
+            "red": "#C81034",
+            "red_hover": "#A50B29",
+            "red_grad": "linear-gradient(135deg, #7A071E 0%, #BE0E31 38%, #ED254E 64%, #910925 100%)",
+            "red_grad_hover": "linear-gradient(135deg, #650518 0%, #A40B2A 40%, #D4133A 68%, #7A071E 100%)",
             "red_soft_bg": "#FFE4EA",
-            "red_soft_text": "#B80F30",
-            "late_card_bg": "#FFF0F3",
-            "late_card_border": "#E11D48",
-            "late_card_text": "#881337",
-            "late_card_sub": "#9F1239",
-            "green": "#19B357",
-            "green_hover": "#139447",
-            "green_grad": "linear-gradient(135deg, #138F44 0%, #22C55E 52%, #16A34A 100%)",
-            "green_grad_hover": "linear-gradient(135deg, #0F7537 0%, #19A94E 52%, #12853C 100%)",
-            "green_card_bg": "#EAFBF0",
-            "green_card_border": "#9AE6B4",
-            "green_card_text": "#065F46",
+            "red_soft_text": "#A60C2A",
+            "late_card_bg": "linear-gradient(160deg, #FFF3F5 0%, #FFE4EA 100%)",
+            "late_card_border": "#DF173E",
+            "late_card_text": "#820E2D",
+            "late_card_sub": "#9C1136",
+            "green": "#159947",
+            "green_hover": "#107E3A",
+            "green_grad": "linear-gradient(135deg, #0D6B31 0%, #17A34A 40%, #2BD068 66%, #11803A 100%)",
+            "green_grad_hover": "linear-gradient(135deg, #0A5727 0%, #138A3E 42%, #20B858 68%, #0E6B30 100%)",
+            "green_card_bg": "linear-gradient(160deg, #EEFCF3 0%, #DFF8E8 100%)",
+            "green_card_border": "#86DFA7",
+            "green_card_text": "#065940",
             "green_badge_bg": "#D1FAE5",
-            "green_badge_text": "#047857",
+            "green_badge_text": "#046C4E",
             "amber_bg": "#FEF3C7",
-            "amber_text": "#92400E",
+            "amber_text": "#8A3A0C",
             "confirm_bg": "#FFFBEB",
             "confirm_border": "#F59E0B",
             "confirm_text": "#78350F",
-            "next_card_bg": "#FFFBEB",
+            "next_card_bg": "linear-gradient(160deg, #FFFDF2 0%, #FEF3C7 100%)",
             "next_card_border": "#EA580C",
             "next_pill_bg": "#FDE68A",
             "next_pill_text": "#92400E",
-            "slate_tile_bg": "#E2E8F0",
-            "slate_tile_text": "#334155",
-            "total_pill_bg": "#334155",
+            "slate_tile_bg": "#DDE5F0",
+            "slate_tile_text": "#2B394E",
+            "total_pill_bg": "linear-gradient(135deg, #273244 0%, #475569 55%, #1E293B 100%)",
             "total_pill_text": "#FFFFFF",
-            "sec_btn_bg": "#FFFFFF",
-            "sec_btn_text": "#2D3548",
-            "sec_btn_border": "#CBD5E1",
-            "nav_active_line": "#7C1FB5",
-            "dot_bg": "rgba(255,255,255,0.18)",
+            "sec_btn_bg": "linear-gradient(180deg, #FFFFFF 0%, #EEF2F8 100%)",
+            "sec_btn_text": "#232C3F",
+            "sec_btn_border": "#C1CCE0",
+            "nav_active_line": "#6F1AB5",
+            "dot_bg": "rgba(255,255,255,0.22)",
             "dot_border": "#FFFFFF",
-            "shadow": "0 4px 16px rgba(32, 16, 60, 0.08)",
-            "nav_shadow": "0 -4px 20px rgba(24, 16, 48, 0.12)",
+            "shadow": "0 6px 18px rgba(24, 16, 52, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.90)",
+            "nav_shadow": "0 -6px 24px rgba(20, 14, 46, 0.14)",
         }
 
     return f"""
         <style>
         :root {{
             --bg: {cores['bg']};
+            --bg-grad: {cores['bg_grad']};
             --surface: {cores['surface']};
+            --surface-grad: {cores['surface_grad']};
             --surface-soft: {cores['surface_soft']};
             --border: {cores['border']};
+            --border-shine: {cores['border_shine']};
             --text: {cores['text']};
             --muted: {cores['muted']};
             --input-bg: {cores['input_bg']};
@@ -421,6 +434,7 @@ def _gerar_css_tema(modo: str) -> str:
             --hero-cta-hover: {cores['hero_cta_hover']};
             --header-grad: {cores['header_grad']};
             --purple-soft-bg: {cores['purple_soft_bg']};
+            --purple-soft-solid: {cores['purple_soft_solid']};
             --purple-soft-text: {cores['purple_soft_text']};
             --purple-soft-border: {cores['purple_soft_border']};
             --red: {cores['red']};
@@ -472,7 +486,7 @@ def _gerar_css_tema(modo: str) -> str:
         }}
 
         .stApp, [data-testid="stAppViewContainer"] {{
-            background-color: var(--bg) !important;
+            background: var(--bg-grad) !important;
             color: var(--text) !important;
         }}
         [data-testid="stHeader"] {{
@@ -485,14 +499,14 @@ def _gerar_css_tema(modo: str) -> str:
             padding-bottom: 6.5rem !important;
         }}
 
-        /* MODAIS FLUTUANTES (@st.dialog) NO TEMA DO APP */
+        /* MODAIS FLUTUANTES (@st.dialog) NO TEMA METÁLICO */
         div[role="dialog"],
         [data-testid="stDialog"] div[role="dialog"] {{
-            background-color: var(--surface) !important;
+            background: var(--surface-grad) !important;
             color: var(--text) !important;
             border: 1.5px solid var(--border) !important;
             border-radius: 20px !important;
-            box-shadow: 0 22px 60px rgba(15, 10, 35, 0.45) !important;
+            box-shadow: 0 24px 64px rgba(10, 6, 28, 0.50), inset 0 1px 0 var(--border-shine) !important;
         }}
         div[role="dialog"] h1, div[role="dialog"] h2, div[role="dialog"] h3,
         div[role="dialog"] p, div[role="dialog"] label {{
@@ -511,7 +525,7 @@ def _gerar_css_tema(modo: str) -> str:
         }}
 
         [data-testid="stForm"] {{
-            background-color: var(--surface) !important;
+            background: var(--surface-grad) !important;
             border: 1px solid var(--border) !important;
             border-radius: 16px !important;
             padding: 16px !important;
@@ -519,29 +533,29 @@ def _gerar_css_tema(modo: str) -> str:
         }}
 
         [data-testid="stVerticalBlockBorderWrapper"] {{
-            background-color: var(--surface) !important;
+            background: var(--surface-grad) !important;
             border-color: var(--border) !important;
             border-radius: 16px !important;
             box-shadow: var(--shadow) !important;
         }}
         [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-emp-card-purple) {{
-            background-color: var(--surface-soft) !important;
+            background: var(--surface-grad) !important;
             border: 1px solid var(--border) !important;
             border-left: 5px solid var(--purple) !important;
             border-radius: 13px !important;
-            box-shadow: none !important;
-            margin-bottom: 6px !important;
+            box-shadow: var(--shadow) !important;
+            margin-bottom: 8px !important;
         }}
         [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-emp-card-red) {{
-            background-color: var(--surface-soft) !important;
+            background: var(--surface-grad) !important;
             border: 1px solid var(--border) !important;
             border-left: 5px solid var(--red) !important;
             border-radius: 13px !important;
-            box-shadow: none !important;
-            margin-bottom: 6px !important;
+            box-shadow: var(--shadow) !important;
+            margin-bottom: 8px !important;
         }}
         [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-fer-card-open) {{
-            background-color: var(--green-card-bg) !important;
+            background: var(--green-card-bg) !important;
             border: 1px solid var(--green-card-border) !important;
             border-left: 5px solid var(--green) !important;
             border-radius: 12px !important;
@@ -549,7 +563,7 @@ def _gerar_css_tema(modo: str) -> str:
             margin-bottom: 6px !important;
         }}
         [data-testid="stVerticalBlockBorderWrapper"]:has(.cv-fer-card-closed) {{
-            background-color: var(--surface-soft) !important;
+            background: var(--surface-soft) !important;
             border: 1px solid var(--border) !important;
             border-left: 5px solid var(--red) !important;
             border-radius: 12px !important;
@@ -581,7 +595,7 @@ def _gerar_css_tema(modo: str) -> str:
         }}
 
         [data-testid="stExpander"] {{
-            background-color: var(--surface) !important;
+            background: var(--surface-grad) !important;
             border: 1px solid var(--border) !important;
             border-radius: 14px !important;
             margin-bottom: 8px;
@@ -612,7 +626,7 @@ def _gerar_css_tema(modo: str) -> str:
             display: none !important;
         }}
 
-        /* TOPO METÁLICO VIBRANTE EM LINHA ÚNICA (MARCA + BOLINHA + SAIR) */
+        /* TOPO METÁLICO EXECUTIVO EM LINHA ÚNICA (MARCA + BOLINHA + SAIR) */
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) {{
             display: flex !important;
             flex-direction: row !important;
@@ -621,10 +635,11 @@ def _gerar_css_tema(modo: str) -> str:
             justify-content: space-between !important;
             gap: 8px !important;
             background: var(--header-grad) !important;
+            border: 1px solid rgba(255, 255, 255, 0.22) !important;
             border-radius: 16px !important;
             padding: 10px 14px !important;
             margin-bottom: 10px !important;
-            box-shadow: 0 8px 24px rgba(107, 22, 138, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+            box-shadow: 0 10px 26px rgba(68, 12, 108, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(0, 0, 0, 0.25) !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="stColumn"],
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div[data-testid="column"] {{
@@ -647,13 +662,13 @@ def _gerar_css_tema(modo: str) -> str:
             flex: 0 0 auto !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div:nth-child(3) button {{
-            background: rgba(255, 255, 255, 0.14) !important;
+            background: linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.08) 100%) !important;
             border: 1.5px solid rgba(255, 255, 255, 0.65) !important;
             color: #FFFFFF !important;
             border-radius: 10px !important;
             min-height: 34px !important;
             padding: 3px 12px !important;
-            box-shadow: none !important;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-top-bar-marker) > div:nth-child(3) button p {{
             color: #FFFFFF !important;
@@ -692,7 +707,7 @@ def _gerar_css_tema(modo: str) -> str:
             border-radius: 50% !important;
             background-color: var(--dot-bg) !important;
             border: 2.5px solid var(--dot-border) !important;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-theme-dot) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-theme-dot) + div.element-container button p {{
@@ -727,6 +742,64 @@ def _gerar_css_tema(modo: str) -> str:
             min-height: 41px !important;
             height: 41px !important;
             padding: 0 !important;
+        }}
+
+        /* LINHA HORÁRIO DISPONÍVEL + BOTÃO ➕ (+1h30) */
+        div[data-testid="stHorizontalBlock"]:has(.cv-hora-row-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-end !important;
+            gap: 6px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-hora-row-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-hora-row-marker) > div[data-testid="column"] {{
+            min-width: 0 !important;
+            width: auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-hora-row-marker) > div:nth-child(1) {{
+            flex: 1 1 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-hora-row-marker) > div:nth-child(2) {{
+            flex: 0 0 44px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-hora-row-marker) > div:nth-child(2) button {{
+            min-height: 41px !important;
+            height: 41px !important;
+            padding: 0 !important;
+            font-size: 1.05rem !important;
+        }}
+
+        /* BARRA DE HORÁRIOS LIVRES + BOTÃO ➕ EXTRA NA AGENDA */
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+            margin: 0 0 8px 0 !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) > div[data-testid="column"] {{
+            min-width: 0 !important;
+            width: auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) > div:nth-child(1) {{
+            flex: 1 1 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) > div:nth-child(2) {{
+            flex: 0 0 auto !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) button {{
+            min-height: 30px !important;
+            height: 30px !important;
+            padding: 2px 10px !important;
+            border-radius: 999px !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.cv-slots-extra-marker) button p {{
+            font-size: 0.74rem !important;
+            font-weight: 800 !important;
         }}
 
         /* PÍLULAS DE FILTRO COMPACTAS EM 1 LINHA */
@@ -770,7 +843,7 @@ def _gerar_css_tema(modo: str) -> str:
         /* BARRA RECOLHIDA DE PRESTADORES NO FINANCEIRO */
         div[data-testid="stElementContainer"]:has(.marker-prest-bar) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-prest-bar) + div.element-container button {{
-            background: var(--surface) !important;
+            background: var(--surface-grad) !important;
             border: 1.5px solid var(--purple-soft-border) !important;
             border-left: 5px solid var(--purple) !important;
             color: var(--purple-soft-text) !important;
@@ -855,6 +928,7 @@ def _gerar_css_tema(modo: str) -> str:
         .cv-emp-pill-todo {{
             background: var(--purple-soft-bg);
             color: var(--purple-soft-text);
+            border: 1px solid var(--purple-soft-border);
             font-weight: 800;
             font-size: 0.78rem;
             padding: 5px 11px;
@@ -866,6 +940,7 @@ def _gerar_css_tema(modo: str) -> str:
         .cv-emp-pill-done {{
             background: var(--green-badge-bg);
             color: var(--green-badge-text);
+            border: 1px solid var(--green-card-border);
             font-weight: 800;
             font-size: 0.78rem;
             padding: 5px 11px;
@@ -890,7 +965,7 @@ def _gerar_css_tema(modo: str) -> str:
             justify-content: space-between;
             align-items: center;
             gap: 8px;
-            margin-bottom: 3px;
+            margin-bottom: 4px;
         }}
         .cv-emp-mini-total {{
             font-weight: 800;
@@ -902,7 +977,7 @@ def _gerar_css_tema(modo: str) -> str:
             font-size: 0.78rem;
             color: var(--muted);
             font-weight: 600;
-            margin-bottom: 6px;
+            margin-bottom: 8px;
         }}
 
         div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) {{
@@ -925,8 +1000,8 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 6px 3px !important;
             min-height: 50px !important;
             height: 50px !important;
-            border: none !important;
-            box-shadow: none !important;
+            border: 1px solid rgba(128, 128, 128, 0.16) !important;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) button p {{
             font-size: 1.02rem !important;
@@ -942,7 +1017,7 @@ def _gerar_css_tema(modo: str) -> str:
             line-height: 1.3 !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(1) button {{
-            background-color: var(--purple-soft-bg) !important;
+            background: var(--purple-soft-bg) !important;
             color: var(--purple-soft-text) !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-emp-stat-row-marker) > div:nth-child(1) button p {{
@@ -973,7 +1048,7 @@ def _gerar_css_tema(modo: str) -> str:
             flex-wrap: nowrap !important;
             align-items: center !important;
             gap: 8px !important;
-            background-color: var(--purple-soft-bg) !important;
+            background: var(--purple-soft-bg) !important;
             border: 1.5px solid var(--purple-soft-border) !important;
             border-radius: 13px !important;
             padding: 8px 10px !important;
@@ -994,7 +1069,7 @@ def _gerar_css_tema(modo: str) -> str:
             border-radius: 999px !important;
             min-height: 32px !important;
             padding: 3px 12px !important;
-            background-color: var(--surface) !important;
+            background: var(--surface-grad) !important;
             border: 1px solid var(--purple-soft-border) !important;
         }}
         div[data-testid="stHorizontalBlock"]:has(.cv-cal-filter-row-marker) button p {{
@@ -1062,7 +1137,7 @@ def _gerar_css_tema(modo: str) -> str:
         div[data-testid="stElementContainer"]:has(.marker-cal-today) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-cal-today) + div.element-container button {{
             border: 2px solid var(--purple) !important;
-            background-color: var(--purple-soft-bg) !important;
+            background: var(--purple-soft-bg) !important;
             color: var(--purple-soft-text) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-cal-today) + div[data-testid="stElementContainer"] button p,
@@ -1081,7 +1156,7 @@ def _gerar_css_tema(modo: str) -> str:
         }}
         div[data-testid="stElementContainer"]:has(.marker-cal-holiday-open) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-cal-holiday-open) + div.element-container button {{
-            background-color: var(--green-card-bg) !important;
+            background: var(--green-card-bg) !important;
             border: 1.5px solid var(--green) !important;
             color: var(--green-card-text) !important;
         }}
@@ -1131,7 +1206,7 @@ def _gerar_css_tema(modo: str) -> str:
             display: flex;
             flex-wrap: wrap;
             gap: 5px;
-            margin: 0 0 8px 0;
+            margin: 0;
         }}
 
         /* PARES DE BOTÕES SEMPRE LADO A LADO */
@@ -1156,6 +1231,7 @@ def _gerar_css_tema(modo: str) -> str:
             border-radius: 12px !important;
             font-weight: 800 !important;
             min-height: 40px !important;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-lavender) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-lavender) + div.element-container button p {{
@@ -1164,8 +1240,8 @@ def _gerar_css_tema(modo: str) -> str:
 
         div[data-testid="stElementContainer"]:has(.marker-drawer) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-drawer) + div.element-container button {{
-            background-color: var(--surface) !important;
-            border: 1px solid var(--border) !important;
+            background: var(--sec-btn-bg) !important;
+            border: 1px solid var(--sec-btn-border) !important;
             color: var(--muted) !important;
             border-radius: 10px !important;
             font-weight: 600 !important;
@@ -1190,17 +1266,7 @@ def _gerar_css_tema(modo: str) -> str:
             color: var(--purple-soft-text);
             font-size: 0.87rem;
             font-weight: 800;
-        }}
-        .cv-os-guide {{
-            background: var(--surface);
-            border: 1px solid var(--purple-soft-border);
-            border-left: 4px solid var(--purple);
-            border-radius: 12px;
-            padding: 9px 13px;
-            margin: 0 0 8px 0;
-            font-size: 0.82rem;
-            color: var(--text);
-            line-height: 1.35;
+            box-shadow: inset 0 1px 0 var(--border-shine);
         }}
         .cv-prest-summary-box {{
             background: var(--purple-soft-bg);
@@ -1262,7 +1328,7 @@ def _gerar_css_tema(modo: str) -> str:
             display: inline-block;
         }}
 
-        /* BARRA DE NAVEGAÇÃO INFERIOR ESTILO APP */
+        /* BARRA DE NAVEGAÇÃO INFERIOR ESTILO APP METÁLICO */
         div[data-testid="stHorizontalBlock"]:has(.cv-bottom-nav-marker) {{
             position: fixed !important;
             bottom: 0 !important;
@@ -1271,8 +1337,8 @@ def _gerar_css_tema(modo: str) -> str:
             width: 100% !important;
             max-width: 780px !important;
             z-index: 9999 !important;
-            background-color: var(--surface) !important;
-            border-top: 1px solid var(--border) !important;
+            background: var(--surface-grad) !important;
+            border-top: 1.5px solid var(--border) !important;
             border-left: 1px solid var(--border) !important;
             border-right: 1px solid var(--border) !important;
             border-radius: 18px 18px 0 0 !important;
@@ -1410,9 +1476,9 @@ def _gerar_css_tema(modo: str) -> str:
             }}
         }}
 
-        /* CARDS, BADGES E BOTÕES METÁLICOS VIBRANTES */
+        /* CARDS, BADGES E BOTÕES METÁLICOS EXECUTIVOS */
         .cv-card {{
-            background: var(--surface);
+            background: var(--surface-grad);
             border: 1px solid var(--border);
             border-radius: 16px;
             padding: 14px 16px;
@@ -1420,7 +1486,7 @@ def _gerar_css_tema(modo: str) -> str:
             box-shadow: var(--shadow);
         }}
         .cv-card-booked {{
-            background: var(--surface);
+            background: var(--surface-grad);
             border: 1px solid var(--purple-soft-border);
             border-left: 5px solid var(--purple);
             border-radius: 16px;
@@ -1429,7 +1495,7 @@ def _gerar_css_tema(modo: str) -> str:
             box-shadow: var(--shadow);
         }}
         .cv-card-booked-red {{
-            background: var(--surface);
+            background: var(--surface-grad);
             border: 1px solid var(--border);
             border-left: 5px solid var(--red);
             border-radius: 16px;
@@ -1447,7 +1513,7 @@ def _gerar_css_tema(modo: str) -> str:
             box-shadow: var(--shadow);
         }}
         .cv-card-closest {{
-            background: var(--surface);
+            background: var(--surface-grad);
             border: 1.5px solid var(--green);
             border-left: 6px solid var(--green);
             border-radius: 16px;
@@ -1483,7 +1549,7 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 3px 10px;
             border-radius: 999px;
             display: inline-block;
-            box-shadow: 0 2px 6px rgba(212, 17, 54, 0.25);
+            box-shadow: 0 2px 8px rgba(190, 14, 49, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.30);
         }}
         .cv-badge-site {{
             background: var(--purple-grad);
@@ -1493,6 +1559,7 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 3px 10px;
             border-radius: 999px;
             display: inline-block;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30);
         }}
         .cv-badge-prest {{
             background: var(--surface-soft);
@@ -1504,16 +1571,21 @@ def _gerar_css_tema(modo: str) -> str:
             border-radius: 999px;
             display: inline-block;
         }}
-        .cv-slots-pills {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 5px;
-            margin-top: 6px;
-        }}
         .cv-slot-pill-free {{
             background: var(--green-badge-bg);
             color: var(--green-badge-text);
+            border: 1px solid var(--green-card-border);
             font-weight: 700;
+            font-size: 0.76rem;
+            padding: 3px 9px;
+            border-radius: 8px;
+            display: inline-block;
+        }}
+        .cv-slot-pill-extra {{
+            background: var(--purple-soft-bg);
+            color: var(--purple-soft-text);
+            border: 1px solid var(--purple-soft-border);
+            font-weight: 800;
             font-size: 0.76rem;
             padding: 3px 9px;
             border-radius: 8px;
@@ -1596,7 +1668,7 @@ def _gerar_css_tema(modo: str) -> str:
             align-items: center;
             justify-content: center;
             gap: 6px;
-            background: linear-gradient(135deg, #16A34A 0%, #25D366 55%, #19B357 100%);
+            background: var(--green-grad);
             color: #FFFFFF !important;
             text-decoration: none !important;
             font-weight: 700;
@@ -1604,10 +1676,11 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 9px 10px;
             border-radius: 11px;
             white-space: nowrap;
-            box-shadow: 0 3px 10px rgba(37, 211, 102, 0.28), inset 0 1px 0 rgba(255,255,255,0.28);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            box-shadow: 0 4px 12px rgba(22, 163, 74, 0.30), inset 0 1px 0 rgba(255,255,255,0.34);
         }}
         .wa-btn-wide:hover {{
-            background: linear-gradient(135deg, #15803D 0%, #1EBE5D 100%);
+            background: var(--green-grad-hover);
             color: #FFFFFF !important;
         }}
         .maps-btn-wide {{
@@ -1624,7 +1697,8 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 9px 10px;
             border-radius: 11px;
             white-space: nowrap;
-            box-shadow: 0 3px 10px rgba(109, 27, 158, 0.28), inset 0 1px 0 rgba(255,255,255,0.25);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            box-shadow: 0 4px 12px rgba(99, 22, 161, 0.32), inset 0 1px 0 rgba(255,255,255,0.34);
         }}
         .maps-btn-wide:hover {{
             background: var(--purple-grad-hover);
@@ -1635,7 +1709,7 @@ def _gerar_css_tema(modo: str) -> str:
             align-items: center;
             justify-content: center;
             gap: 4px;
-            background: linear-gradient(135deg, #16A34A 0%, #25D366 100%);
+            background: var(--green-grad);
             color: #FFFFFF !important;
             text-decoration: none !important;
             font-weight: 700;
@@ -1643,19 +1717,20 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 6px 12px;
             border-radius: 999px;
             white-space: nowrap;
-            box-shadow: 0 2px 8px rgba(37, 211, 102, 0.25);
+            box-shadow: 0 3px 10px rgba(22, 163, 74, 0.28), inset 0 1px 0 rgba(255,255,255,0.30);
         }}
         .wa-btn:hover {{
-            background: #1EBE5D;
+            background: var(--green-grad-hover);
             color: #FFFFFF !important;
         }}
         .cv-hero-purple {{
             background: var(--header-grad);
             color: #FFFFFF;
+            border: 1px solid rgba(255, 255, 255, 0.24);
             border-radius: 18px;
             padding: 18px 20px;
             margin: 10px 0 12px 0;
-            box-shadow: 0 10px 26px rgba(91, 23, 138, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+            box-shadow: 0 12px 30px rgba(72, 12, 114, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(0, 0, 0, 0.26);
         }}
         .cv-hero-label {{
             font-size: 0.90rem;
@@ -1668,6 +1743,7 @@ def _gerar_css_tema(modo: str) -> str:
             letter-spacing: -0.5px;
             color: #FFFFFF;
             margin: 2px 0 4px 0;
+            text-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
         }}
         .cv-hero-sub {{
             font-size: 0.84rem;
@@ -1680,22 +1756,24 @@ def _gerar_css_tema(modo: str) -> str:
             gap: 8px;
         }}
         .cv-pill-light {{
-            background: #F5EBFF;
-            color: #52147B;
+            background: linear-gradient(180deg, #FFFFFF 0%, #EFE2FF 100%);
+            color: #4A0E7A;
             font-weight: 800;
             font-size: 0.8rem;
             padding: 4px 12px;
             border-radius: 999px;
             display: inline-block;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
         }}
         .cv-pill-green {{
-            background: linear-gradient(135deg, #16A34A 0%, #22C55E 100%);
+            background: var(--green-grad);
             color: #FFFFFF;
             font-weight: 700;
             font-size: 0.8rem;
             padding: 4px 12px;
             border-radius: 999px;
             display: inline-block;
+            box-shadow: 0 2px 8px rgba(16, 126, 58, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.30);
         }}
         .cv-badge-purple {{
             background: var(--purple-grad);
@@ -1705,7 +1783,7 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 3px 10px;
             border-radius: 999px;
             display: inline-block;
-            box-shadow: 0 2px 6px rgba(109, 27, 158, 0.24);
+            box-shadow: 0 2px 8px rgba(99, 22, 161, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30);
         }}
         .cv-badge-red {{
             background: var(--red-grad);
@@ -1715,7 +1793,7 @@ def _gerar_css_tema(modo: str) -> str:
             padding: 3px 10px;
             border-radius: 999px;
             display: inline-block;
-            box-shadow: 0 2px 6px rgba(212, 17, 54, 0.24);
+            box-shadow: 0 2px 8px rgba(190, 14, 49, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30);
         }}
         .cv-badge-green {{
             background: var(--green-badge-bg);
@@ -1735,23 +1813,12 @@ def _gerar_css_tema(modo: str) -> str:
             border-radius: 999px;
             display: inline-block;
         }}
-        .cv-banner-import {{
-            background: var(--purple-soft-bg);
-            color: var(--purple-soft-text);
-            border: 1px solid var(--purple-soft-border);
-            border-left: 4px solid var(--purple);
-            border-radius: 10px;
-            padding: 8px 12px;
-            font-weight: 800;
-            font-size: 0.88rem;
-            margin-bottom: 8px;
-        }}
         .cv-month-bar {{
             text-align: center;
             font-weight: 800;
             font-size: 1.05rem;
             padding: 7px 10px;
-            background: var(--surface);
+            background: var(--surface-grad);
             color: var(--text);
             border: 1px solid var(--border);
             border-radius: 12px;
@@ -1765,14 +1832,14 @@ def _gerar_css_tema(modo: str) -> str:
             width: 72px;
             height: 72px;
             background: var(--header-grad);
-            border: 2px solid rgba(255, 255, 255, 0.35);
+            border: 2px solid rgba(255, 255, 255, 0.38);
             border-radius: 20px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             font-size: 34px;
             margin-bottom: 10px;
-            box-shadow: 0 8px 22px rgba(107, 22, 138, 0.32);
+            box-shadow: 0 10px 26px rgba(90, 17, 132, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.38);
         }}
         .login-title {{
             color: var(--purple-soft-text) !important;
@@ -1796,13 +1863,13 @@ def _gerar_css_tema(modo: str) -> str:
         div.stFormSubmitButton > button[kind="primary"],
         div.stDownloadButton > button[kind="primary"] {{
             background: var(--purple-grad) !important;
-            border: 1px solid rgba(255, 255, 255, 0.22) !important;
+            border: 1px solid rgba(255, 255, 255, 0.26) !important;
             color: #FFFFFF !important;
             border-radius: 12px !important;
             font-weight: 700 !important;
             padding-left: 0.5rem !important;
             padding-right: 0.5rem !important;
-            box-shadow: 0 4px 12px rgba(109, 27, 158, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.26) !important;
+            box-shadow: 0 5px 15px rgba(99, 22, 161, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(0, 0, 0, 0.22) !important;
         }}
         div.stButton > button[kind="primary"] p,
         div.stFormSubmitButton > button[kind="primary"] p,
@@ -1817,13 +1884,14 @@ def _gerar_css_tema(modo: str) -> str:
         div.stButton > button[kind="secondary"],
         div.stFormSubmitButton > button[kind="secondary"],
         div.stDownloadButton > button[kind="secondary"] {{
-            background-color: var(--sec-btn-bg) !important;
+            background: var(--sec-btn-bg) !important;
             border: 1px solid var(--sec-btn-border) !important;
             color: var(--sec-btn-text) !important;
             border-radius: 12px !important;
             font-weight: 600 !important;
             padding-left: 0.5rem !important;
             padding-right: 0.5rem !important;
+            box-shadow: inset 0 1px 0 var(--border-shine) !important;
         }}
         div.stButton > button[kind="secondary"] p,
         div.stFormSubmitButton > button[kind="secondary"] p,
@@ -1835,11 +1903,11 @@ def _gerar_css_tema(modo: str) -> str:
         div[data-testid="stElementContainer"]:has(.marker-hero-cta) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-hero-cta) + div.element-container button {{
             background: var(--hero-cta-grad) !important;
-            border: 1px solid rgba(255, 255, 255, 0.28) !important;
+            border: 1px solid rgba(255, 255, 255, 0.30) !important;
             color: #FFFFFF !important;
             border-radius: 12px !important;
             font-weight: 800 !important;
-            box-shadow: 0 5px 16px rgba(180, 17, 74, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+            box-shadow: 0 6px 18px rgba(176, 16, 68, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 0 -1px 0 rgba(0, 0, 0, 0.24) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-hero-cta) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-hero-cta) + div.element-container button p {{
@@ -1853,11 +1921,11 @@ def _gerar_css_tema(modo: str) -> str:
         div[data-testid="stElementContainer"]:has(.marker-red) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-red) + div.element-container button {{
             background: var(--red-grad) !important;
-            border: 1px solid rgba(255, 255, 255, 0.22) !important;
+            border: 1px solid rgba(255, 255, 255, 0.26) !important;
             color: #FFFFFF !important;
             border-radius: 12px !important;
             font-weight: 700 !important;
-            box-shadow: 0 4px 12px rgba(212, 17, 54, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
+            box-shadow: 0 5px 14px rgba(190, 14, 49, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 -1px 0 rgba(0, 0, 0, 0.22) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-red) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-red) + div.element-container button p {{
@@ -1871,11 +1939,11 @@ def _gerar_css_tema(modo: str) -> str:
         div[data-testid="stElementContainer"]:has(.marker-green) + div[data-testid="stElementContainer"] button,
         div.element-container:has(.marker-green) + div.element-container button {{
             background: var(--green-grad) !important;
-            border: 1px solid rgba(255, 255, 255, 0.22) !important;
+            border: 1px solid rgba(255, 255, 255, 0.26) !important;
             color: #FFFFFF !important;
             border-radius: 12px !important;
             font-weight: 700 !important;
-            box-shadow: 0 4px 12px rgba(22, 163, 74, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.26) !important;
+            box-shadow: 0 5px 14px rgba(21, 153, 71, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(0, 0, 0, 0.20) !important;
         }}
         div[data-testid="stElementContainer"]:has(.marker-green) + div[data-testid="stElementContainer"] button p,
         div.element-container:has(.marker-green) + div.element-container button p {{
@@ -1894,7 +1962,7 @@ def _gerar_css_tema(modo: str) -> str:
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
-            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+            text-shadow: 0 2px 5px rgba(0, 0, 0, 0.32);
         }}
         .cv-card-sep {{
             height: 8px;
@@ -2019,8 +2087,38 @@ def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> f
 
 
 # =========================================================
-# FERIADOS E DATAS SEM ATENDIMENTO (COM CHAVE DE LIBERAÇÃO)
+# HORÁRIOS EXTRAS (+1h30 POR DIA) E FERIADOS
 # =========================================================
+def obter_qtd_extras_dia(todos_agendamentos: list, data_iso: str) -> int:
+    extras_manual = int((st.session_state.get("horarios_extras_dia") or {}).get(data_iso, 0))
+    extras_existentes = 0
+    for a in todos_agendamentos:
+        if str(a.get("data_agendamento", ""))[:10] == data_iso and a.get("status") != "Frustrada":
+            h_min = hora_para_minutos(normalizar_hora(a.get("hora_agendamento")))
+            for idx_ex, h_ex in enumerate(HORARIOS_EXTRAS_POSSIVEIS, start=1):
+                if h_min >= hora_para_minutos(h_ex):
+                    extras_existentes = max(extras_existentes, idx_ex)
+    return min(len(HORARIOS_EXTRAS_POSSIVEIS), max(extras_manual, extras_existentes))
+
+
+def obter_grade_horarios_dia(todos_agendamentos: list, data_iso: str) -> list:
+    qtd = obter_qtd_extras_dia(todos_agendamentos, data_iso)
+    return list(HORARIOS_PADRAO) + HORARIOS_EXTRAS_POSSIVEIS[:qtd]
+
+
+def proximo_horario_extra_dia(todos_agendamentos: list, data_iso: str):
+    qtd = obter_qtd_extras_dia(todos_agendamentos, data_iso)
+    return HORARIOS_EXTRAS_POSSIVEIS[qtd] if qtd < len(HORARIOS_EXTRAS_POSSIVEIS) else None
+
+
+def _cb_adicionar_horario_extra(data_iso: str, qtd_atual: int, select_key: str = None, novo_horario: str = None):
+    mapa = dict(st.session_state.get("horarios_extras_dia") or {})
+    mapa[data_iso] = min(len(HORARIOS_EXTRAS_POSSIVEIS), qtd_atual + 1)
+    st.session_state["horarios_extras_dia"] = mapa
+    if select_key and novo_horario:
+        st.session_state[select_key] = novo_horario
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def carregar_feriados():
     try:
@@ -2058,7 +2156,7 @@ def feriado_bloqueia_data(data_obj: date, feriados: list = None):
 
 def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list = None):
     if data_obj.weekday() == 6:
-        return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado, das 07:00 às 17:30 (último início às 16:00)."
+        return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado."
     bloq_fer, fer = feriado_bloqueia_data(data_obj, feriados)
     if bloq_fer:
         return (
@@ -2068,9 +2166,9 @@ def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list =
         )
     h = parse_hora(hora_hhmm)
     if time(11, 30) <= h < time(13, 0):
-        return False, "⛔ Intervalo de almoço (11:30 às 13:00): agende pela manhã (07:00, 08:30 ou 10:00) ou à tarde (13:00, 14:30 ou 16:00)."
-    if h < time(7, 0) or h > time(16, 0):
-        return False, "⛔ Horário fora do expediente: agende entre 07:00 e 16:00 (término às 17:30, de segunda a sábado)."
+        return False, "⛔ Intervalo de almoço (11:30 às 13:00): agende pela manhã (07:00, 08:30 ou 10:00) ou a partir das 13:00."
+    if h < time(7, 0) or h > time(22, 0):
+        return False, "⛔ Horário fora do limite permitido: agende entre 07:00 e 22:00 (com encaixes extras após 16:00)."
     return True, ""
 
 
@@ -2097,8 +2195,9 @@ def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=No
     dt_obj = parse_data(data_iso)
     if dt_obj.weekday() == 6 or feriado_bloqueia_data(dt_obj, feriados)[0]:
         return ocupados, []
+    grade_dia = obter_grade_horarios_dia(todos_agendamentos, data_iso)
     disponiveis = [
-        h for h in HORARIOS_PADRAO
+        h for h in grade_dia
         if not any(horarios_colidem(h, h_oc) for h_oc in ocupados)
     ]
     return ocupados, disponiveis
@@ -3539,7 +3638,7 @@ def render_caixa_confirmacao(
         sub_html = f'<div class="cv-confirm-sub">{esc(subtitulo)}</div>' if subtitulo else ""
         render_html(
             f"""
-            <span class="cv-confirm-marker marker-hidden"></span>
+            <span class="cv-confirm-marker" style="display:none;"></span>
             <div class="cv-confirm-title">{esc(titulo)}</div>
             {sub_html}
             """
@@ -3583,7 +3682,7 @@ def gerar_pdf_individual(vistoria: dict, foto_base64: str = None) -> bytes:
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=22)
 
-    pdf.set_fill_color(109, 27, 158)
+    pdf.set_fill_color(101, 23, 153)
     pdf.rect(0, 0, 210, 28, "F")
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 16)
@@ -3667,7 +3766,7 @@ def gerar_pdf_lote_cached(vistorias_json: str, titulo_periodo: str, empresa_filt
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
 
-    pdf.set_fill_color(109, 27, 158)
+    pdf.set_fill_color(101, 23, 153)
     pdf.rect(0, 0, 210, 28, "F")
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 15)
@@ -3739,7 +3838,7 @@ def gerar_pdf_prestador_cached(vistorias_json: str, prest_json: str, titulo_peri
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
 
-    pdf.set_fill_color(109, 27, 158)
+    pdf.set_fill_color(101, 23, 153)
     pdf.rect(0, 0, 210, 28, "F")
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 15)
@@ -3834,7 +3933,7 @@ def modal_novo_agendamento(
     ponto_base: str,
     nonce: int,
 ):
-    st.caption("Seg a Sáb • 07:00 às 17:30 • blocos de 1h30")
+    st.caption("Seg a Sáb • blocos de 1h30 • toque em ➕ para liberar horários extras após 16:00")
     if nomes_empresas:
         empresa_sel = st.selectbox("Empresa", nomes_empresas, key=f"m_ag_emp_{nonce}")
         emp_obj = mapa_empresas.get(empresa_sel, {})
@@ -3873,22 +3972,43 @@ def modal_novo_agendamento(
     with v2:
         placa = st.text_input("Placa", key=f"m_ag_placa_{nonce}")
 
-    d1, d2 = st.columns(2)
-    with d1:
-        data_ag = st.date_input("Data", value=data_default, format="DD/MM/YYYY", key=f"m_ag_data_{nonce}")
-    ocupados_data, disponiveis_data = obter_horarios_status(todos_agendamentos, data_ag.isoformat(), feriados=feriados)
-    with d2:
+    data_ag = st.date_input("Data", value=data_default, format="DD/MM/YYYY", key=f"m_ag_data_{nonce}")
+    data_iso_n = data_ag.isoformat()
+    ocupados_data, disponiveis_data = obter_horarios_status(todos_agendamentos, data_iso_n, feriados=feriados)
+    qtd_ex_n = obter_qtd_extras_dia(todos_agendamentos, data_iso_n)
+    prox_ex_n = proximo_horario_extra_dia(todos_agendamentos, data_iso_n)
+    bloq_fer_n, fer_n = feriado_bloqueia_data(data_ag, feriados)
+
+    hsel_key_n = f"m_ag_hsel_{nonce}_{data_iso_n}"
+    opcoes_hora_n = disponiveis_data + ["Outro horário..."]
+    if hsel_key_n in st.session_state and st.session_state[hsel_key_n] not in opcoes_hora_n:
+        st.session_state[hsel_key_n] = opcoes_hora_n[0]
+
+    ch_sel, ch_add = st.columns([4.0, 0.7])
+    with ch_sel:
+        render_html('<span class="cv-hora-row-marker marker-hidden"></span>')
         hora_sel_op = st.selectbox(
             "Horário Disponível",
-            disponiveis_data + ["Outro horário..."],
-            key=f"m_ag_hsel_{nonce}_{data_ag.isoformat()}",
+            opcoes_hora_n,
+            key=hsel_key_n,
+        )
+    with ch_add:
+        st.button(
+            "➕",
+            key=f"m_ag_addh_{nonce}_{data_iso_n}",
+            type="primary",
+            disabled=(prox_ex_n is None or data_ag.weekday() == 6 or bloq_fer_n),
+            help=f"Adicionar horário extra às {prox_ex_n} (+1h30)" if prox_ex_n else "Limite máximo de horários extras (22:00) atingido",
+            on_click=_cb_adicionar_horario_extra,
+            args=(data_iso_n, qtd_ex_n, hsel_key_n, prox_ex_n),
+            use_container_width=True,
         )
 
     if hora_sel_op == "Outro horário...":
         hora_escolhida_fmt = st.time_input(
             "Informe o horário",
             value=time(8, 30),
-            key=f"m_ag_hcustom_{nonce}_{data_ag.isoformat()}",
+            key=f"m_ag_hcustom_{nonce}_{data_iso_n}",
         ).strftime("%H:%M")
     else:
         hora_escolhida_fmt = hora_sel_op
@@ -3911,9 +4031,8 @@ def modal_novo_agendamento(
 
     obs_novo = st.text_area("📝 Observação", height=72, key=f"m_ag_obs_{nonce}")
 
-    bloq_fer_n, fer_n = feriado_bloqueia_data(data_ag, feriados)
     if data_ag.weekday() == 6:
-        st.error("⛔ Domingos bloqueados: atendimentos de segunda a sábado, 07:00 às 17:30.")
+        st.error("⛔ Domingos bloqueados: atendimentos de segunda a sábado.")
     elif bloq_fer_n:
         st.error(f"🚫 Feriado sem atendimento: {fer_n.get('descricao', 'Feriado')}.")
     else:
@@ -3922,7 +4041,7 @@ def modal_novo_agendamento(
         if disponiveis_data:
             st.caption(f"🟢 Livres em {data_ag.strftime('%d/%m')}: {', '.join(disponiveis_data)}")
         else:
-            st.warning(f"Todos os horários padrão estão preenchidos em {data_ag.strftime('%d/%m')}.")
+            st.warning(f"Todos os horários de {data_ag.strftime('%d/%m')} estão preenchidos — toque em ➕ acima para liberar +1h30.")
 
     if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
         st.error(f"⛔ O horário {hora_escolhida_fmt} conflita com outro atendimento (faixa de 1h30)!")
@@ -3936,7 +4055,7 @@ def modal_novo_agendamento(
         if not valido_h:
             st.error(msg_h)
             return
-        conflito = verificar_conflito_horario(data_ag.isoformat(), hora_escolhida_fmt)
+        conflito = verificar_conflito_horario(data_iso_n, hora_escolhida_fmt)
         if conflito:
             st.error(
                 f"⛔ Conflito de horário (faixa de 1h30) em {data_ag.strftime('%d/%m/%Y')} às "
@@ -3955,7 +4074,7 @@ def modal_novo_agendamento(
             "endereco": endereco_cli,
             "veiculo": veiculo.strip(),
             "placa": placa.strip().upper(),
-            "data_agendamento": data_ag.isoformat(),
+            "data_agendamento": data_iso_n,
             "hora_agendamento": hora_escolhida_fmt,
             "observacao": obs_novo.strip(),
             "status": "Agendada",
@@ -4452,27 +4571,47 @@ def modal_editar_agendamento(
         data_base_r = hoje_br() + timedelta(days=1) if parse_data(ag.get("data_agendamento")) <= hoje_br() else parse_data(ag.get("data_agendamento"))
         data_padrao_reag = proximo_dia_util_atendimento(data_base_r, feriados=feriados)
 
-        rc1, rc2 = st.columns(2)
-        with rc1:
-            nova_data_r = st.date_input("Nova Data", value=data_padrao_reag, format="DD/MM/YYYY", key=f"m_reag_data_{nonce}")
-        _, disp_reag = obter_horarios_status(todos_ags_cache, nova_data_r.isoformat(), ignorar_id=ag["id"], feriados=feriados)
-        with rc2:
+        nova_data_r = st.date_input("Nova Data", value=data_padrao_reag, format="DD/MM/YYYY", key=f"m_reag_data_{nonce}")
+        data_iso_r = nova_data_r.isoformat()
+        _, disp_reag = obter_horarios_status(todos_ags_cache, data_iso_r, ignorar_id=ag["id"], feriados=feriados)
+        qtd_ex_r = obter_qtd_extras_dia(todos_ags_cache, data_iso_r)
+        prox_ex_r = proximo_horario_extra_dia(todos_ags_cache, data_iso_r)
+        bloq_fer_r, fer_r = feriado_bloqueia_data(nova_data_r, feriados)
+
+        hsel_key_r = f"m_reag_hsel_{nonce}_{data_iso_r}"
+        opcoes_hora_r = disp_reag + ["Outro horário..."]
+        if hsel_key_r in st.session_state and st.session_state[hsel_key_r] not in opcoes_hora_r:
+            st.session_state[hsel_key_r] = opcoes_hora_r[0]
+
+        rh_sel, rh_add = st.columns([4.0, 0.7])
+        with rh_sel:
+            render_html('<span class="cv-hora-row-marker marker-hidden"></span>')
             hora_r_sel = st.selectbox(
                 "Novo Horário Disponível",
-                disp_reag + ["Outro horário..."],
-                key=f"m_reag_hsel_{nonce}_{nova_data_r.isoformat()}",
+                opcoes_hora_r,
+                key=hsel_key_r,
+            )
+        with rh_add:
+            st.button(
+                "➕",
+                key=f"m_reag_addh_{nonce}_{data_iso_r}",
+                type="primary",
+                disabled=(prox_ex_r is None or nova_data_r.weekday() == 6 or bloq_fer_r),
+                help=f"Adicionar horário extra às {prox_ex_r} (+1h30)" if prox_ex_r else "Limite máximo de horários extras (22:00) atingido",
+                on_click=_cb_adicionar_horario_extra,
+                args=(data_iso_r, qtd_ex_r, hsel_key_r, prox_ex_r),
+                use_container_width=True,
             )
 
         if hora_r_sel == "Outro horário...":
             nova_hora_fmt = st.time_input(
                 "Informe o novo horário",
                 value=parse_hora(ag.get("hora_agendamento")),
-                key=f"m_reag_hcust_{nonce}_{nova_data_r.isoformat()}",
+                key=f"m_reag_hcust_{nonce}_{data_iso_r}",
             ).strftime("%H:%M")
         else:
             nova_hora_fmt = hora_r_sel
 
-        bloq_fer_r, fer_r = feriado_bloqueia_data(nova_data_r, feriados)
         if nova_data_r.weekday() == 6:
             st.error("⛔ Domingos bloqueados: escolha uma data de segunda a sábado.")
         elif bloq_fer_r:
@@ -4488,7 +4627,7 @@ def modal_editar_agendamento(
             if not valido_r:
                 st.error(msg_r)
             else:
-                conflito_r = verificar_conflito_horario(nova_data_r.isoformat(), nova_hora_fmt, ignorar_id=ag["id"])
+                conflito_r = verificar_conflito_horario(data_iso_r, nova_hora_fmt, ignorar_id=ag["id"])
                 if conflito_r:
                     st.error(
                         f"⛔ Horário indisponível (faixa de 1h30)! Conflito em {nova_data_r.strftime('%d/%m/%Y')} às "
@@ -4510,7 +4649,7 @@ def modal_editar_agendamento(
             novo_status_r = "Pré-agendada" if eh_pre_ag else "Agendada"
             ag_reag = {
                 **ag,
-                "data_agendamento": nova_data_r.isoformat(),
+                "data_agendamento": data_iso_r,
                 "hora_agendamento": nova_hora_fmt,
                 "status": novo_status_r,
                 "observacao": obs_final,
@@ -4518,7 +4657,7 @@ def modal_editar_agendamento(
             try:
                 err_g = None
                 upd_reag = {
-                    "data_agendamento": nova_data_r.isoformat(),
+                    "data_agendamento": data_iso_r,
                     "hora_agendamento": nova_hora_fmt,
                     "status": novo_status_r,
                     "observacao": obs_final,
@@ -4545,7 +4684,7 @@ def modal_editar_agendamento(
                     tipo_serv_ag,
                     ag.get("veiculo", ""),
                     ag.get("placa", ""),
-                    nova_data_r.isoformat(),
+                    data_iso_r,
                     nova_hora_fmt,
                 )
                 st.session_state.aviso_wa_acao = {
@@ -6009,7 +6148,7 @@ def tela_perfil():
                 <div class="cv-card-green-sub">
                     Agenda sincronizada: <strong>{esc(get_gcal_calendar_id())}</strong><br>
                     🔔 Alarmes automáticos no celular: <strong>12h, 2h e 30 min antes</strong>.<br>
-                    Horário técnico: Segunda a Sábado, blocos de 1h30 (07:00 às 17:30 • almoço 11:30 às 13:00).
+                    Horário técnico: Segunda a Sábado, blocos de 1h30 (07:00 às 16:00 + extras até 22:00 • almoço 11:30 às 13:00).
                 </div>
             </div>
             """
@@ -6021,7 +6160,7 @@ def tela_perfil():
 
 
 # =========================================================
-# RESUMO POR EMPRESA E CALENDÁRIO MENSAL
+# RESUMO POR EMPRESA (COM NOME VISÍVEL) E CALENDÁRIO MENSAL
 # =========================================================
 def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
     hoje = hoje_br()
@@ -6098,7 +6237,7 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
     with st.expander(titulo_gaveta, expanded=False):
         render_html('<span class="cv-emp-summary-marker marker-hidden"></span>')
         st.caption(
-            f"Toque nos bloquinhos abaixo para abrir o Calendário filtrado — "
+            f"Toque nos bloquinhos de cada empresa para abrir o Calendário filtrado — "
             f"Esta semana ({inicio_sem.strftime('%d/%m')} a {sab_sem.strftime('%d/%m')}), "
             f"próxima ({inicio_prox_sem.strftime('%d/%m')} a {sab_prox_sem.strftime('%d/%m')}) "
             f"e concluídas de {MESES_PT[hoje.month]}."
@@ -6167,7 +6306,7 @@ def render_resumo_por_empresa(todos_agendamentos: list, mapa_empresas: dict):
             with st.container(border=True):
                 render_html(
                     f"""
-                    <span class="{marker_card} marker-hidden"></span>
+                    <span class="{marker_card}" style="display:none;"></span>
                     <div class="cv-emp-mini-head">
                         <div>{emp_badge_html}</div>
                         <span class="cv-emp-mini-total">Total: {total_emp}</span>
@@ -6407,7 +6546,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
 
 
 # =========================================================
-# TELA 2: AGENDA (LIMPA, RÁPIDA, MODAIS + GAVETAS NO RODAPÉ)
+# TELA 2: AGENDA (LIMPA, BOTÃO ➕ HORÁRIO EXTRA + GAVETAS)
 # =========================================================
 def tela_agenda():
     mostrar_aviso_pendente()
@@ -6587,8 +6726,9 @@ def tela_agenda():
     else:
         data_ref = amanha
 
+    data_ref_iso = data_ref.isoformat()
     ags_do_dia = sorted(
-        [ag for ag in todos_agendamentos if str(ag.get("data_agendamento", ""))[:10] == data_ref.isoformat()],
+        [ag for ag in todos_agendamentos if str(ag.get("data_agendamento", ""))[:10] == data_ref_iso],
         key=lambda x: normalizar_hora(x.get("hora_agendamento")),
     )
 
@@ -6597,7 +6737,7 @@ def tela_agenda():
     pendentes_com_dist = [(ag, d) for ag, d in todos_com_dist if agendamento_ativo(ag)]
     id_mais_proximo = pendentes_com_dist[0][0]["id"] if pendentes_com_dist else None
     dist_mais_proximo = pendentes_com_dist[0][1] if pendentes_com_dist else None
-    horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos, data_ref.isoformat(), feriados=feriados)
+    horarios_preenchidos, horarios_disponiveis = obter_horarios_status(todos_agendamentos, data_ref_iso, feriados=feriados)
     fer_ref = obter_feriado_data(data_ref, feriados)
     fer_ref_fechado = bool(fer_ref and not fer_ref.get("trabalhar"))
 
@@ -6629,14 +6769,14 @@ def tela_agenda():
                 </div>
                 """
             )
-            conf_id_fer = f"del_fer_{data_ref.isoformat()}_{fer_ref['id']}_{ver_f_ref}"
+            conf_id_fer = f"del_fer_{data_ref_iso}_{fer_ref['id']}_{ver_f_ref}"
             cf_tog, cf_del = st.columns([4.2, 0.8])
             with cf_tog:
                 render_html('<span class="cv-fer-ctrl-marker marker-hidden"></span>')
                 novo_trab_ref = st.toggle(
                     "Trabalhar neste feriado",
                     value=trab_ref,
-                    key=f"dia_fer_tog_{data_ref.isoformat()}_{fer_ref['id']}_{ver_f_ref}",
+                    key=f"dia_fer_tog_{data_ref_iso}_{fer_ref['id']}_{ver_f_ref}",
                 )
                 if novo_trab_ref != trab_ref:
                     try:
@@ -6652,7 +6792,7 @@ def tela_agenda():
                     except Exception as e:
                         st.error(f"Erro ao atualizar feriado: {e}")
             with cf_del:
-                if st.button("🗑️", key=f"dia_fer_del_{data_ref.isoformat()}_{fer_ref['id']}_{ver_f_ref}", help="Remover feriado", use_container_width=True):
+                if st.button("🗑️", key=f"dia_fer_del_{data_ref_iso}_{fer_ref['id']}_{ver_f_ref}", help="Remover feriado", use_container_width=True):
                     st.session_state.confirmacao_pendente = conf_id_fer
                     st.rerun()
 
@@ -6669,17 +6809,40 @@ def tela_agenda():
                 st.session_state.aviso_sucesso = f"Feriado '{fer_ref.get('descricao', '')}' removido."
                 st.rerun()
 
-    if data_ref.weekday() != 6 and (not fer_ref_fechado) and horarios_disponiveis:
-        pills_livres = "".join(f'<span class="cv-slot-pill-free">{h}</span>' for h in horarios_disponiveis)
-        render_html(f'<div class="cv-slots-bar">{pills_livres}</div>')
+    # Horários livres do dia + botão ➕ para liberar horários extras (+1h30)
+    if data_ref.weekday() != 6 and (not fer_ref_fechado):
+        qtd_ex_dia = obter_qtd_extras_dia(todos_agendamentos, data_ref_iso)
+        prox_ex_dia = proximo_horario_extra_dia(todos_agendamentos, data_ref_iso)
+        c_sl, c_ex = st.columns([3.7, 1.3])
+        with c_sl:
+            render_html('<span class="cv-slots-extra-marker marker-hidden"></span>')
+            if horarios_disponiveis:
+                pills_livres = "".join(
+                    f'<span class="{"cv-slot-pill-extra" if h in HORARIOS_EXTRAS_POSSIVEIS else "cv-slot-pill-free"}">{h}</span>'
+                    for h in horarios_disponiveis
+                )
+                render_html(f'<div class="cv-slots-bar">{pills_livres}</div>')
+            else:
+                render_html('<div class="cv-slots-bar"><span class="cv-badge-amber">Sem horários livres</span></div>')
+        with c_ex:
+            if prox_ex_dia:
+                st.button(
+                    f"➕ {prox_ex_dia}",
+                    key=f"btn_add_extra_dia_{data_ref_iso}",
+                    type="primary",
+                    help=f"Adicionar horário extra às {prox_ex_dia} (+1h30)",
+                    on_click=_cb_adicionar_horario_extra,
+                    args=(data_ref_iso, qtd_ex_dia),
+                    use_container_width=True,
+                )
 
     if not ags_do_dia:
         if data_ref.weekday() == 6:
-            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado, 07:00 às 17:30).")
+            st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado).")
         elif fer_ref_fechado:
             st.info("Dia bloqueado como feriado. Ative a chave acima se desejar liberar o atendimento nesta data.")
         else:
-            st.info("Nenhum agendamento para este dia — todos os horários padrão (07:00 às 16:00) estão livres.")
+            st.info("Nenhum agendamento para este dia — todos os horários acima estão livres.")
     else:
         for ag in ags_do_dia:
             render_card_agendamento(
@@ -6688,7 +6851,7 @@ def tela_agenda():
                 nomes_empresas,
                 nomes_prestadores,
                 feriados,
-                prefixo=f"dia_{data_ref.isoformat()}",
+                prefixo=f"dia_{data_ref_iso}",
                 ponto_base=ponto_base,
                 dist_info=distancias_dia.get(ag["id"]),
                 eh_mais_proximo=(ag["id"] == id_mais_proximo),
@@ -6739,16 +6902,16 @@ def tela_agenda():
             nf_desc_d = st.text_input(
                 "Motivo (feriado, ponto facultativo ou folga)",
                 placeholder="Ex: Recesso, Feriado Municipal, Folga técnica",
-                key=f"nf_dia_desc_{data_ref.isoformat()}_{ver_f_ref}",
+                key=f"nf_dia_desc_{data_ref_iso}_{ver_f_ref}",
             )
             nf_rec_d = st.checkbox(
                 "Repetir todo ano nesta data",
                 value=False,
-                key=f"nf_dia_rec_{data_ref.isoformat()}_{ver_f_ref}",
+                key=f"nf_dia_rec_{data_ref_iso}_{ver_f_ref}",
             )
             if st.button(
                 f"🚫 Bloquear {data_ref.strftime('%d/%m/%Y')}",
-                key=f"nf_dia_btn_{data_ref.isoformat()}_{ver_f_ref}",
+                key=f"nf_dia_btn_{data_ref_iso}_{ver_f_ref}",
                 type="primary",
                 use_container_width=True,
             ):
@@ -6760,7 +6923,7 @@ def tela_agenda():
                         "recorrente": bool(nf_rec_d),
                         "dia": data_ref.day if nf_rec_d else None,
                         "mes": data_ref.month if nf_rec_d else None,
-                        "data_especifica": None if nf_rec_d else data_ref.isoformat(),
+                        "data_especifica": None if nf_rec_d else data_ref_iso,
                         "trabalhar": False,
                     }
                     try:
