@@ -196,7 +196,6 @@ def _validar_token_sessao(token: str):
                 return True, exp, "prestador", int(pid_str)
             return True, exp, "admin", None
         elif len(partes) == 2:
-            # Compatibilidade com tokens antigos de ADM
             exp_str, sig = partes
             exp = int(exp_str)
             if exp <= int(time_mod.time()):
@@ -239,7 +238,7 @@ def _limpar_token_url():
 # =========================================================
 DEFAULTS_SESSAO = {
     "autenticado": False,
-    "perfil_acesso": "admin",  # "admin" ou "prestador"
+    "perfil_acesso": "admin",
     "prestador_logado_id": None,
     "prestador_logado_nome": PRESTADOR_PADRAO,
     "manter_conectado": True,
@@ -2199,7 +2198,7 @@ def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> f
 
 
 # =========================================================
-# HORÁRIOS EXTRAS (+1h30 POR DIA) E FERIADOS
+# HORÁRIOS EXTRAS (+1h30 POR DIA), BLOQUEIO DE PASSADO E FERIADOS
 # =========================================================
 def obter_qtd_extras_dia(todos_agendamentos: list, data_iso: str) -> int:
     extras_manual = int((st.session_state.get("horarios_extras_dia") or {}).get(data_iso, 0))
@@ -2219,13 +2218,25 @@ def obter_grade_horarios_dia(todos_agendamentos: list, data_iso: str) -> list:
 
 
 def proximo_horario_extra_dia(todos_agendamentos: list, data_iso: str):
+    dt_obj = parse_data(data_iso)
+    agora = agora_br()
+    if dt_obj < agora.date():
+        return None
     qtd = obter_qtd_extras_dia(todos_agendamentos, data_iso)
-    return HORARIOS_EXTRAS_POSSIVEIS[qtd] if qtd < len(HORARIOS_EXTRAS_POSSIVEIS) else None
+    agora_min = agora.hour * 60 + agora.minute
+    for h_ex in HORARIOS_EXTRAS_POSSIVEIS[qtd:]:
+        if dt_obj > agora.date() or hora_para_minutos(h_ex) > agora_min:
+            return h_ex
+    return None
 
 
 def _cb_adicionar_horario_extra(data_iso: str, qtd_atual: int, select_key: str = None, novo_horario: str = None):
     mapa = dict(st.session_state.get("horarios_extras_dia") or {})
-    mapa[data_iso] = min(len(HORARIOS_EXTRAS_POSSIVEIS), qtd_atual + 1)
+    if novo_horario and novo_horario in HORARIOS_EXTRAS_POSSIVEIS:
+        nova_qtd = HORARIOS_EXTRAS_POSSIVEIS.index(novo_horario) + 1
+    else:
+        nova_qtd = qtd_atual + 1
+    mapa[data_iso] = min(len(HORARIOS_EXTRAS_POSSIVEIS), max(qtd_atual + 1, nova_qtd))
     st.session_state["horarios_extras_dia"] = mapa
     if select_key and novo_horario:
         st.session_state[select_key] = novo_horario
@@ -2266,7 +2277,12 @@ def feriado_bloqueia_data(data_obj: date, feriados: list = None):
     return False, fer
 
 
-def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list = None):
+def validar_horario_atendimento(
+    data_obj: date,
+    hora_hhmm: str,
+    feriados: list = None,
+    bloquear_passado: bool = False,
+):
     if data_obj.weekday() == 6:
         return False, "⛔ Domingos bloqueados: os atendimentos funcionam de segunda a sábado."
     bloq_fer, fer = feriado_bloqueia_data(data_obj, feriados)
@@ -2281,6 +2297,15 @@ def validar_horario_atendimento(data_obj: date, hora_hhmm: str, feriados: list =
         return False, "⛔ Intervalo de almoço (11:30 às 13:00): agende pela manhã (07:00, 08:30 ou 10:00) ou a partir das 13:00."
     if h < time(7, 0) or h > time(22, 0):
         return False, "⛔ Horário fora do limite permitido: agende entre 07:00 e 22:00 (com encaixes extras após 16:00)."
+    if bloquear_passado:
+        agora = agora_br()
+        dt_ag = datetime(data_obj.year, data_obj.month, data_obj.day, h.hour, h.minute, tzinfo=FUSO_BR)
+        if dt_ag <= agora:
+            return (
+                False,
+                f"⛔ Horário já encerrado: {hora_hhmm} em {data_obj.strftime('%d/%m/%Y')} já passou "
+                f"(agora são {agora.strftime('%H:%M')}). Escolha um horário futuro.",
+            )
     return True, ""
 
 
@@ -2307,10 +2332,15 @@ def obter_horarios_status(todos_agendamentos: list, data_iso: str, ignorar_id=No
     dt_obj = parse_data(data_iso)
     if dt_obj.weekday() == 6 or feriado_bloqueia_data(dt_obj, feriados)[0]:
         return ocupados, []
+    agora = agora_br()
+    if dt_obj < agora.date():
+        return ocupados, []
+    agora_min = agora.hour * 60 + agora.minute
     grade_dia = obter_grade_horarios_dia(todos_agendamentos, data_iso)
     disponiveis = [
         h for h in grade_dia
         if not any(horarios_colidem(h, h_oc) for h_oc in ocupados)
+        and (dt_obj > agora.date() or hora_para_minutos(h) > agora_min)
     ]
     return ocupados, disponiveis
 
@@ -4214,7 +4244,11 @@ def modal_novo_agendamento(
         if disponiveis_data:
             st.caption(f"🟢 Livres em {data_ag.strftime('%d/%m')}: {', '.join(disponiveis_data)}")
         else:
-            st.warning(f"Todos os horários de {data_ag.strftime('%d/%m')} estão preenchidos — toque em ➕ acima para liberar +1h30.")
+            st.warning(
+                f"Não há mais horários livres em {data_ag.strftime('%d/%m')} — toque em ➕ acima para liberar um horário extra ou escolha outra data."
+                if prox_ex_n
+                else f"Não há mais horários livres em {data_ag.strftime('%d/%m')} — escolha outra data."
+            )
 
     if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
         st.error(f"⛔ O horário {hora_escolhida_fmt} conflita com outro atendimento (faixa de 1h30)!")
@@ -4224,7 +4258,12 @@ def modal_novo_agendamento(
         if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
             st.warning("Preencha Empresa, Cliente, Veículo e Placa.")
             return
-        valido_h, msg_h = validar_horario_atendimento(data_ag, hora_escolhida_fmt, feriados=feriados)
+        valido_h, msg_h = validar_horario_atendimento(
+            data_ag,
+            hora_escolhida_fmt,
+            feriados=feriados,
+            bloquear_passado=True,
+        )
         if not valido_h:
             st.error(msg_h)
             return
@@ -4737,7 +4776,16 @@ def modal_editar_agendamento(
             render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
             if st.button("💾 Salvar Alterações", key=f"m_ea_save_{nonce}", type="primary", use_container_width=True):
                 hora_fmt = ea_hora.strftime("%H:%M")
-                valido_h, msg_h = validar_horario_atendimento(ea_data, hora_fmt, feriados=feriados)
+                mudou_data_hora = (
+                    str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
+                    or normalizar_hora(ag.get("hora_agendamento")) != hora_fmt
+                )
+                valido_h, msg_h = validar_horario_atendimento(
+                    ea_data,
+                    hora_fmt,
+                    feriados=feriados,
+                    bloquear_passado=mudou_data_hora,
+                )
                 if not valido_h:
                     st.error(msg_h)
                 else:
@@ -4748,10 +4796,6 @@ def modal_editar_agendamento(
                             f"{conflito.get('hora_agendamento', '')} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
                         )
                     else:
-                        mudou_data_hora = (
-                            str(ag.get("data_agendamento", ""))[:10] != ea_data.isoformat()
-                            or normalizar_hora(ag.get("hora_agendamento")) != hora_fmt
-                        )
                         transf_em = ag.get("transferida_em")
                         if ea_prest.strip().lower() == PRESTADOR_PADRAO.lower():
                             transf_em = None
@@ -4908,7 +4952,12 @@ def modal_editar_agendamento(
 
         conf_id_reag = f"m_reag_ag_{ag['id']}_{nonce}"
         if st.button("🔄 Reagendar Atendimento", key=f"m_reag_btn_{nonce}", type="primary", use_container_width=True):
-            valido_r, msg_r = validar_horario_atendimento(nova_data_r, nova_hora_fmt, feriados=feriados)
+            valido_r, msg_r = validar_horario_atendimento(
+                nova_data_r,
+                nova_hora_fmt,
+                feriados=feriados,
+                bloquear_passado=True,
+            )
             if not valido_r:
                 st.error(msg_r)
             else:
@@ -6996,7 +7045,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                                     st.session_state.cal_filtro_emp = None
                             st.rerun()
 
-
+# ===== FIM DA PARTE 3A — COLE A PARTE 3B (FINAL) LOGO ABAIXO =====
 # =========================================================
 # TELA 2: AGENDA (ADM COMPLETO | PRESTADOR SOMENTE SUAS OS)
 # =========================================================
@@ -7302,7 +7351,7 @@ def tela_agenda():
                     type="primary",
                     help=f"Adicionar horário extra às {prox_ex_dia} (+1h30)",
                     on_click=_cb_adicionar_horario_extra,
-                    args=(data_ref_iso, qtd_ex_dia),
+                    args=(data_ref_iso, qtd_ex_dia, None, prox_ex_dia),
                     use_container_width=True,
                 )
 
@@ -7313,6 +7362,8 @@ def tela_agenda():
             st.info("Domingo sem atendimentos técnicos (expediente: segunda a sábado).")
         elif fer_ref_fechado:
             st.info("Dia bloqueado como feriado. Ative a chave acima se desejar liberar o atendimento nesta data.")
+        elif not horarios_disponiveis:
+            st.info("Nenhum agendamento para este dia — não há mais horários disponíveis.")
         else:
             st.info("Nenhum agendamento para este dia — todos os horários acima estão livres.")
     else:
@@ -7836,7 +7887,6 @@ def tela_financeiro():
     nomes_prestadores = listar_nomes_prestadores(prestadores)
     mapa_prest = {(p.get("nome") or "").strip(): p for p in prestadores if (p.get("nome") or "").strip()}
 
-    # Monta opções do filtro direto: Todos | AD Rastreamento ADM | Prestadores
     opcoes_filtro_prest = ["Todos", PRESTADOR_PADRAO]
     for p in prestadores:
         np = (p.get("nome") or "").strip()
@@ -7895,7 +7945,6 @@ def tela_financeiro():
         """
     )
 
-    # Divisão separada por Responsável (ADM vs Prestadores)
     if filtro_sel == "Todos":
         resumo_resp = {}
         for v in vistorias_mes_todas:
