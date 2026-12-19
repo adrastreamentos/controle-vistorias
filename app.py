@@ -86,7 +86,8 @@ STATUS_ATIVOS = ("Agendada", "Pré-agendada")
 COLUNAS_VISTORIA_LEVE = (
     "id, agendamento_id, empresa_id, empresa_nome, cliente_nome, endereco, "
     "veiculo, placa, data_vistoria, valor, tipo_vistoria, status_pagamento, "
-    "data_recebimento, prestador_nome, created_at"
+    "data_recebimento, prestador_nome, valor_repasse, status_repasse, "
+    "data_pagamento_repasse, created_at"
 )
 
 MESES_PT = {
@@ -1483,6 +1484,10 @@ def _gerar_css_tema(modo: str) -> str:
             div[data-testid="stHorizontalBlock"]:has(.cv-bottom-nav-marker) button p::first-line {{
                 font-size: 1.12rem !important;
             }}
+            .wa-btn-wide, .caminho-btn-wide, .maps-btn-wide {{
+                font-size: 0.74rem !important;
+                padding: 8px 4px !important;
+            }}
         }}
 
         /* CARDS, BADGES E BOTÕES METÁLICOS EXECUTIVOS */
@@ -1688,7 +1693,7 @@ def _gerar_css_tema(modo: str) -> str:
         }}
         .cv-card-links-row {{
             display: flex;
-            gap: 8px;
+            gap: 6px;
             margin-top: 10px;
         }}
         .wa-btn-wide {{
@@ -1696,13 +1701,13 @@ def _gerar_css_tema(modo: str) -> str:
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 6px;
+            gap: 5px;
             background: var(--green-grad);
             color: #FFFFFF !important;
             text-decoration: none !important;
             font-weight: 700;
-            font-size: 0.85rem;
-            padding: 9px 10px;
+            font-size: 0.81rem;
+            padding: 9px 6px;
             border-radius: 11px;
             white-space: nowrap;
             border: 1px solid rgba(255, 255, 255, 0.22);
@@ -1712,18 +1717,39 @@ def _gerar_css_tema(modo: str) -> str:
             background: var(--green-grad-hover);
             color: #FFFFFF !important;
         }}
+        .caminho-btn-wide {{
+            flex: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            background: linear-gradient(135deg, #B45309 0%, #D97706 42%, #F59E0B 68%, #92400E 100%);
+            color: #FFFFFF !important;
+            text-decoration: none !important;
+            font-weight: 700;
+            font-size: 0.81rem;
+            padding: 9px 6px;
+            border-radius: 11px;
+            white-space: nowrap;
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            box-shadow: 0 4px 12px rgba(217, 119, 6, 0.30), inset 0 1px 0 rgba(255,255,255,0.34);
+        }}
+        .caminho-btn-wide:hover {{
+            background: linear-gradient(135deg, #92400E 0%, #B45309 42%, #D97706 68%, #78350F 100%);
+            color: #FFFFFF !important;
+        }}
         .maps-btn-wide {{
             flex: 1;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 6px;
+            gap: 5px;
             background: var(--purple-grad);
             color: #FFFFFF !important;
             text-decoration: none !important;
             font-weight: 700;
-            font-size: 0.85rem;
-            padding: 9px 10px;
+            font-size: 0.81rem;
+            padding: 9px 6px;
             border-radius: 11px;
             white-space: nowrap;
             border: 1px solid rgba(255, 255, 255, 0.22);
@@ -2181,6 +2207,11 @@ def eh_vistoria_com_modalidade(tipo_serv: str) -> bool:
     return (t in TIPOS_VISTORIA_OPCOES) or ("vistoria" in t.lower())
 
 
+def normalizar_busca(texto: str) -> str:
+    t = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+
 def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> float:
     """Retorna 0,00 se a empresa for sem controle financeiro; R$ 50/30/30 para Rastreamento; ou valor padrão da empresa."""
     if (emp_obj or {}).get("sem_financeiro"):
@@ -2195,6 +2226,69 @@ def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> f
                 return float(v)
         return 50.0
     return float((emp_obj or {}).get("valor_padrao") or 0.0)
+
+
+def sugerir_repasse_servico(
+    emp_nome: str,
+    categoria_emp: str,
+    tipo_serv: str,
+    prest_obj: dict,
+    valor_os: float = 0.0,
+) -> float:
+    """Sugere o repasse editável por empresa/serviço (funciona inclusive em empresas sem cobrança no app)."""
+    if not prest_obj:
+        return 0.0
+    nome_p = (prest_obj.get("nome") or "").strip()
+    if not nome_p or nome_p.lower() == PRESTADOR_PADRAO.lower():
+        return 0.0
+
+    emp_low = normalizar_busca(emp_nome)
+    serv_low = normalizar_busca(tipo_serv)
+
+    if "abg" in emp_low:
+        return 19.50
+    if "stylus" in emp_low or "estilo" in emp_low:
+        return 19.00
+    if ("instala" in serv_low) and ("vistoria" in serv_low):
+        return 50.00
+    if "instala" in serv_low:
+        return 50.00
+    if "manuten" in serv_low or "retirad" in serv_low:
+        return 30.00
+
+    val_rep = float(prest_obj.get("valor_repasse") or 0.0)
+    if val_rep <= 0:
+        return 0.0
+    if "percent" in str(prest_obj.get("tipo_repasse") or "").lower():
+        return round(float(valor_os or 0.0) * (val_rep / 100.0), 2)
+    return round(val_rep, 2)
+
+
+def obter_repasse_os(v: dict, prest_obj: dict = None) -> float:
+    """Retorna o valor de repasse salvo na OS (ou calcula fallback para OS antigas)."""
+    nome_p = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    if nome_p.lower() == PRESTADOR_PADRAO.lower():
+        return 0.0
+    if v.get("valor_repasse") is not None:
+        try:
+            return round(float(v.get("valor_repasse") or 0.0), 2)
+        except (TypeError, ValueError):
+            pass
+    val_os = 0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0)
+    return sugerir_repasse_servico(
+        v.get("empresa_nome") or "",
+        "",
+        v.get("tipo_vistoria") or "",
+        prest_obj or {"nome": nome_p, "tipo_repasse": "Fixo", "valor_repasse": 0.0},
+        valor_os=val_os,
+    )
+
+
+def status_repasse_os(v: dict, repasse_val: float) -> str:
+    nome_p = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+    if nome_p.lower() == PRESTADOR_PADRAO.lower() or repasse_val <= 0:
+        return "Sem Repasse"
+    return "Pago" if str(v.get("status_repasse") or "").strip() == "Pago" else "Pendente"
 
 
 # =========================================================
@@ -2376,11 +2470,6 @@ def extrair_servico_os(texto: str, categoria: str = "Vistoria") -> str:
         if op.lower() in t.lower():
             return op
     return validas[0]
-
-
-def normalizar_busca(texto: str) -> str:
-    t = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"\s+", " ", t).strip().lower()
 
 
 def corresponde_busca(reg: dict, termo: str) -> bool:
@@ -2698,7 +2787,7 @@ def mostrar_aviso_pendente():
         )
         st.session_state.aviso_wa_acao = None
 
-
+# ===== FIM DA PARTE 1 DE 4 — COLE A PARTE 2 LOGO ABAIXO =====
 # =========================================================
 # INTEGRAÇÃO GOOGLE AGENDA (ALARMES 12H, 2H E 30M ANTES)
 # =========================================================
@@ -3110,6 +3199,7 @@ def sincronizar_google_agenda(mapa_empresas: dict = None, todos_ags_cache: list 
                         "tipo_servico": dados_ev["tipo_servico"],
                         "prestador_nome": PRESTADOR_PADRAO,
                         "valor_previsto": val_prev_ev,
+                        "valor_repasse_previsto": 0.0,
                         "cliente_nome": dados_ev["cliente_nome"],
                         "cliente_whatsapp": dados_ev["cliente_whatsapp"],
                         "endereco": dados_ev["endereco"],
@@ -3152,7 +3242,7 @@ def sincronizar_google_agenda(mapa_empresas: dict = None, todos_ags_cache: list 
 
     return True, f"Sincronizado com Google Agenda ({importados} importado(s), {atualizados} atualizado(s), {enviados} enviado(s))."
 
-# ===== FIM DA PARTE 1 — COLE A PARTE 2 LOGO ABAIXO =====
+
 # =========================================================
 # GEOLOCALIZAÇÃO, BUSCA GRATUITA (CEP + RUA) E ROTAS
 # =========================================================
@@ -3737,7 +3827,7 @@ def obter_ponto_base_ativo(prestadores: list = None) -> str:
 
 
 def calcular_repasse_os(valor_os: float, prest_obj: dict) -> float:
-    """Calcula o repasse ao prestador externo para uma OS (AD Rastreamento ADM retorna 0)."""
+    """Fallback genérico de repasse para uma OS (AD Rastreamento ADM retorna 0)."""
     if not prest_obj:
         return 0.0
     nome_p = (prest_obj.get("nome") or "").strip()
@@ -3905,6 +3995,9 @@ def gerar_pdf_individual(vistoria: dict, foto_base64: str = None) -> bytes:
     pdf.set_text_color(31, 41, 55)
     pdf.set_xy(12, 36)
 
+    rep_val = obter_repasse_os(vistoria)
+    st_rep = status_repasse_os(vistoria, rep_val)
+
     campos = [
         ("Empresa Parceira", vistoria.get("empresa_nome", "-")),
         ("Prestador", vistoria.get("prestador_nome") or PRESTADOR_PADRAO),
@@ -3919,6 +4012,10 @@ def gerar_pdf_individual(vistoria: dict, foto_base64: str = None) -> bytes:
     ]
     if vistoria.get("data_recebimento"):
         campos.append(("Data do Recebimento", fmt_data_br(vistoria.get("data_recebimento"))))
+    if rep_val > 0:
+        campos.append(("Repasse ao Prestador", f"{fmt_moeda(rep_val)} ({st_rep})"))
+        if st_rep == "Pago" and vistoria.get("data_pagamento_repasse"):
+            campos.append(("Data Pagto Repasse", fmt_data_br(vistoria.get("data_pagamento_repasse"))))
 
     for rotulo, valor in campos:
         y_linha = pdf.get_y()
@@ -4053,7 +4150,7 @@ def gerar_pdf_prestador_cached(vistorias_json: str, prest_json: str, titulo_peri
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 15)
     pdf.set_xy(12, 7)
-    pdf.cell(0, 8, limpar_latin1("LAUDO DE PRODUÇÃO POR PRESTADOR"), ln=True)
+    pdf.cell(0, 8, limpar_latin1("LAUDO DE PRODUÇÃO E REPASSE - PRESTADOR"), ln=True)
     pdf.set_font("Helvetica", "", 10)
     pdf.set_x(12)
     pdf.cell(0, 6, limpar_latin1(f"Prestador: {nome_p}   |   Período: {titulo_periodo}"), ln=True)
@@ -4062,49 +4159,61 @@ def gerar_pdf_prestador_cached(vistorias_json: str, prest_json: str, titulo_peri
     pdf.ln(12)
 
     total_producao = sum(float(v.get("valor") or 0.0) for v in vistorias if v.get("status_pagamento") != "Sem Cobrança")
-    total_repasse = sum(calcular_repasse_os(float(v.get("valor") or 0.0), prest) for v in vistorias)
+    total_repasse = 0.0
+    repasse_pago = 0.0
+    repasse_pend = 0.0
+    for v in vistorias:
+        rv = obter_repasse_os(v, prest)
+        sr = status_repasse_os(v, rv)
+        total_repasse += rv
+        if sr == "Pago":
+            repasse_pago += rv
+        elif sr == "Pendente":
+            repasse_pend += rv
 
-    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_font("Helvetica", "B", 9.5)
     if eh_interno:
-        resumo_linha = f"Total de OS: {len(vistorias)}   |   Produção Total: {fmt_moeda(total_producao)}   |   Perfil: Equipe Interna (ADM)"
+        resumo_linha = f"Total de OS: {len(vistorias)}   |   Produção Total: {fmt_moeda(total_producao)}   |   Equipe Interna (ADM)"
     else:
-        regra_txt = (
-            f"{float(prest.get('valor_repasse') or 0):.1f}% por OS"
-            if "percent" in str(prest.get("tipo_repasse") or "").lower()
-            else f"{fmt_moeda(prest.get('valor_repasse') or 0)} fixo por OS"
+        resumo_linha = (
+            f"OS: {len(vistorias)}   |   Total Repasse: {fmt_moeda(total_repasse)}   |   "
+            f"A Pagar: {fmt_moeda(repasse_pend)}   |   Pago: {fmt_moeda(repasse_pago)}"
         )
-        resumo_linha = f"Total de OS: {len(vistorias)}   |   Produção: {fmt_moeda(total_producao)}   |   Repasse ({regra_txt}): {fmt_moeda(total_repasse)}"
     pdf.cell(0, 7, limpar_latin1(resumo_linha), ln=True)
     pdf.ln(4)
 
     pdf.set_fill_color(243, 232, 255)
     pdf.set_text_color(88, 20, 130)
-    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.set_font("Helvetica", "B", 8)
     colunas = [
-        ("Data", 20),
-        ("Empresa", 38),
-        ("Veículo", 38),
-        ("Placa", 20),
-        ("Serviço", 30),
-        ("Valor OS", 22),
-        ("Repasse", 22),
+        ("Data", 19),
+        ("Empresa", 34),
+        ("Veículo", 34),
+        ("Placa", 19),
+        ("Serviço", 27),
+        ("Valor OS", 19),
+        ("Repasse", 19),
+        ("Acerto", 19),
     ]
     for nome_col, largura in colunas:
         pdf.cell(largura, 8, limpar_latin1(nome_col), border=1, fill=True, align="C")
     pdf.ln()
 
     pdf.set_text_color(31, 41, 55)
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font("Helvetica", "", 7.8)
     for v in vistorias:
         val_os = 0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0)
-        rep_os = calcular_repasse_os(val_os, prest)
-        pdf.cell(20, 7, limpar_latin1(fmt_data_br(v.get("data_vistoria"))), border=1, align="C")
-        pdf.cell(38, 7, limpar_latin1(str(v.get("empresa_nome", ""))[:20]), border=1)
-        pdf.cell(38, 7, limpar_latin1(str(v.get("veiculo", ""))[:20]), border=1)
-        pdf.cell(20, 7, limpar_latin1(str(v.get("placa", "")).upper()[:10]), border=1, align="C")
-        pdf.cell(30, 7, limpar_latin1(str(v.get("tipo_vistoria", ""))[:17]), border=1, align="C")
-        pdf.cell(22, 7, limpar_latin1("-" if val_os == 0 else fmt_moeda(val_os)), border=1, align="R")
-        pdf.cell(22, 7, limpar_latin1("-" if eh_interno else fmt_moeda(rep_os)), border=1, align="R")
+        rep_os = obter_repasse_os(v, prest)
+        st_rep = status_repasse_os(v, rep_os)
+        acerto_txt = "-" if eh_interno or rep_os <= 0 else st_rep
+        pdf.cell(19, 7, limpar_latin1(fmt_data_br(v.get("data_vistoria"))), border=1, align="C")
+        pdf.cell(34, 7, limpar_latin1(str(v.get("empresa_nome", ""))[:18]), border=1)
+        pdf.cell(34, 7, limpar_latin1(str(v.get("veiculo", ""))[:18]), border=1)
+        pdf.cell(19, 7, limpar_latin1(str(v.get("placa", "")).upper()[:9]), border=1, align="C")
+        pdf.cell(27, 7, limpar_latin1(str(v.get("tipo_vistoria", ""))[:15]), border=1, align="C")
+        pdf.cell(19, 7, limpar_latin1("-" if val_os == 0 else fmt_moeda(val_os)), border=1, align="R")
+        pdf.cell(19, 7, limpar_latin1("-" if eh_interno else fmt_moeda(rep_os)), border=1, align="R")
+        pdf.cell(19, 7, limpar_latin1(acerto_txt), border=1, align="C")
         pdf.ln()
 
     pdf.ln(5)
@@ -4112,7 +4221,14 @@ def gerar_pdf_prestador_cached(vistorias_json: str, prest_json: str, titulo_peri
     if eh_interno:
         pdf.cell(0, 7, limpar_latin1(f"Total Produzido ({nome_p}): {fmt_moeda(total_producao)}"), align="R")
     else:
-        pdf.cell(0, 7, limpar_latin1(f"Total a Repassar ao Prestador ({nome_p}): {fmt_moeda(total_repasse)}"), align="R")
+        pdf.cell(
+            0,
+            7,
+            limpar_latin1(
+                f"Total Repasse: {fmt_moeda(total_repasse)}   |   Já Pago: {fmt_moeda(repasse_pago)}   |   Saldo a Pagar: {fmt_moeda(repasse_pend)}"
+            ),
+            align="R",
+        )
 
     pdf.ln(8)
     pdf.set_font("Helvetica", "I", 8)
@@ -4128,7 +4244,7 @@ def gerar_pdf_prestador(vistorias: list, prest_obj: dict, titulo_periodo: str) -
         titulo_periodo,
     )
 
-
+# ===== FIM DA PARTE 2 DE 4 — COLE A PARTE 3 LOGO ABAIXO =====
 # =========================================================
 # JANELAS FLUTUANTES (@st.dialog) — AGENDAMENTO, TRANSFERÊNCIA E OS
 # =========================================================
@@ -4228,9 +4344,39 @@ def modal_novo_agendamento(
         st.session_state[val_key] = float(valor_padrao_servico(emp_obj, cat_emp, tipo_serv_sel))
         st.session_state[combo_key] = combo_atual
 
-    valor_prev = st.number_input("💰 Valor (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+    eh_ext_novo = prest_sel.strip().lower() != PRESTADOR_PADRAO.lower()
+    prest_obj_novo = obter_prestador_por_nome(prest_sel)
+
+    if eh_ext_novo:
+        rep_key = f"m_ag_rep_{nonce}"
+        rep_combo_key = f"m_ag_rep_combo_{nonce}"
+        rep_combo_atual = f"{empresa_sel}|{tipo_serv_sel}|{prest_sel}"
+        if st.session_state.get(rep_combo_key) != rep_combo_atual:
+            st.session_state[rep_key] = float(
+                sugerir_repasse_servico(
+                    empresa_sel,
+                    cat_emp,
+                    tipo_serv_sel,
+                    prest_obj_novo,
+                    valor_os=float(st.session_state.get(val_key, 0.0)),
+                )
+            )
+            st.session_state[rep_combo_key] = rep_combo_atual
+        cv1, cv2 = st.columns(2)
+        with cv1:
+            valor_prev = st.number_input("💰 Valor da OS (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+        with cv2:
+            repasse_prev = st.number_input("💸 Repasse Prestador (R$)", min_value=0.0, step=0.5, format="%.2f", key=rep_key)
+    else:
+        valor_prev = st.number_input("💰 Valor da OS (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+        repasse_prev = 0.0
+
     if (emp_obj or {}).get("sem_financeiro"):
-        st.caption("Somente agenda (sem cobrança no Financeiro).")
+        st.caption(
+            "Empresa sem cobrança no Financeiro — o repasse ao prestador continua sendo controlado normalmente."
+            if eh_ext_novo
+            else "Somente agenda (sem cobrança no Financeiro)."
+        )
 
     obs_novo = st.text_area("📝 Observação", height=72, key=f"m_ag_obs_{nonce}")
 
@@ -4275,7 +4421,6 @@ def modal_novo_agendamento(
             )
             return
 
-        eh_ext_novo = prest_sel.strip().lower() != PRESTADOR_PADRAO.lower()
         payload_novo = {
             "empresa_id": None,
             "empresa_nome": empresa_sel.strip(),
@@ -4283,6 +4428,7 @@ def modal_novo_agendamento(
             "prestador_nome": prest_sel,
             "transferida_em": datetime.now(timezone.utc).isoformat() if eh_ext_novo else None,
             "valor_previsto": float(valor_prev),
+            "valor_repasse_previsto": float(repasse_prev) if eh_ext_novo else 0.0,
             "cliente_nome": cliente_nome.strip(),
             "cliente_whatsapp": cliente_wa.strip(),
             "endereco": endereco_cli,
@@ -4362,16 +4508,53 @@ def modal_transferir_prestador(ag: dict, prestadores: list, mapa_empresas: dict,
         destino_nome = st.selectbox("Selecione o responsável pela OS", opcoes_dest, index=idx_def, key=f"m_tr_dest_{ag['id']}_{nonce}")
 
     voltando_adm = destino_nome.lower() == PRESTADOR_PADRAO.lower()
+
+    if not voltando_adm:
+        emp_ag = ag.get("empresa_nome") or ""
+        emp_obj_tr = mapa_empresas.get(emp_ag, {})
+        cat_tr = emp_obj_tr.get("categoria_servico") or ("Rastreamento" if "ad rastreamento" in emp_ag.lower() else "Vistoria")
+        serv_tr = ag.get("tipo_servico") or ""
+        p_dest_obj = obter_prestador_por_nome(destino_nome, prestadores)
+
+        tr_rep_key = f"m_tr_rep_{ag['id']}_{nonce}"
+        tr_rep_combo = f"m_tr_rep_c_{ag['id']}_{nonce}"
+        if st.session_state.get(tr_rep_combo) != destino_nome:
+            rep_salvo = ag.get("valor_repasse_previsto")
+            if rep_salvo is not None and float(rep_salvo) > 0 and destino_nome == prest_atual:
+                sug_tr = float(rep_salvo)
+            else:
+                sug_tr = sugerir_repasse_servico(
+                    emp_ag,
+                    cat_tr,
+                    serv_tr,
+                    p_dest_obj,
+                    valor_os=float(ag.get("valor_previsto") or 0.0),
+                )
+            st.session_state[tr_rep_key] = float(sug_tr)
+            st.session_state[tr_rep_combo] = destino_nome
+
+        repasse_tr = st.number_input(
+            "💸 Valor de Repasse ao Prestador (R$)",
+            min_value=0.0,
+            step=0.5,
+            format="%.2f",
+            key=tr_rep_key,
+        )
+        st.caption("Editável só para o ADM — este valor não aparece na tela do prestador.")
+    else:
+        repasse_tr = 0.0
+
     rotulo_btn = "↩️ Retornar para AD Rastreamento ADM" if voltando_adm else f"⇄ Confirmar Transferência para {destino_nome}"
 
     render_html('<span class="marker-hero-cta marker-hidden"></span>')
     if st.button(rotulo_btn, key=f"m_tr_conf_{ag['id']}_{nonce}", use_container_width=True):
-        if destino_nome == prest_atual:
-            st.info(f"Esta OS já está atribuída para **{prest_atual}**.")
-            return
         try:
             agora_iso = None if voltando_adm else datetime.now(timezone.utc).isoformat()
-            upd = {"prestador_nome": destino_nome, "transferida_em": agora_iso}
+            upd = {
+                "prestador_nome": destino_nome,
+                "transferida_em": agora_iso,
+                "valor_repasse_previsto": 0.0 if voltando_adm else float(repasse_tr),
+            }
             supabase.table("agendamentos").update(upd).eq("id", ag["id"]).execute()
             ag_atualizado = {**ag, **upd}
             if ag.get("google_event_id"):
@@ -4380,7 +4563,9 @@ def modal_transferir_prestador(ag: dict, prestadores: list, mapa_empresas: dict,
             if voltando_adm:
                 st.session_state.aviso_sucesso = f"OS de {veic_txt} retornada para {PRESTADOR_PADRAO}."
             else:
-                st.session_state.aviso_sucesso = f"OS de {veic_txt} transferida com sucesso para {destino_nome}! Já aparece na Agenda dele."
+                st.session_state.aviso_sucesso = (
+                    f"OS de {veic_txt} atribuída para {destino_nome} (Repasse: {fmt_moeda(repasse_tr)})! Já aparece na Agenda dele."
+                )
                 p_obj = obter_prestador_por_nome(destino_nome, prestadores)
                 tel_p = (p_obj.get("whatsapp") or "").strip() if p_obj else ""
                 msg_p = mensagem_transferencia_prestador(destino_nome, ag_atualizado)
@@ -4433,6 +4618,7 @@ def modal_finalizar_os(
             "placa": ag.get("placa", ""),
             "data_vistoria": ag.get("data_agendamento", hoje.isoformat()),
             "valor_padrao": val_ag,
+            "valor_repasse_previsto": ag.get("valor_repasse_previsto"),
             "tipo_padrao": tipo_ag_val,
         }
 
@@ -4524,18 +4710,62 @@ def modal_finalizar_os(
         st.session_state[val_key] = float(sug_val)
         st.session_state[combo_key] = combo_atual
 
+    eh_prest_ext = prestador_sel.strip().lower() != PRESTADOR_PADRAO.lower()
+    prest_obj_os = obter_prestador_por_nome(prestador_sel)
+
+    rep_key_os = f"m_os_rep_{nonce}"
+    rep_combo_os = f"m_os_rep_combo_{nonce}"
+    rep_combo_atual = f"{empresa_sel}|{servico_escolhido}|{prestador_sel}"
+    if st.session_state.get(rep_combo_os) != rep_combo_atual:
+        if not eh_prest_ext:
+            sug_rep_os = 0.0
+        elif (
+            imp
+            and imp.get("valor_repasse_previsto") is not None
+            and float(imp.get("valor_repasse_previsto") or 0.0) > 0
+            and empresa_sel == imp.get("empresa_nome")
+            and servico_escolhido == imp.get("tipo_padrao")
+            and prestador_sel == imp.get("prestador_nome")
+        ):
+            sug_rep_os = float(imp.get("valor_repasse_previsto"))
+        else:
+            sug_rep_os = sugerir_repasse_servico(
+                empresa_sel,
+                categoria_emp,
+                servico_escolhido,
+                prest_obj_os,
+                valor_os=float(st.session_state.get(val_key, 0.0)),
+            )
+        st.session_state[rep_key_os] = float(sug_rep_os)
+        st.session_state[rep_combo_os] = rep_combo_atual
+
     data_ini = parse_data(imp["data_vistoria"]) if (imp and imp.get("data_vistoria")) else hoje
     if modo_prest:
         data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
         valor_val = float(st.session_state.get(val_key, 0.0))
+        repasse_val = float(st.session_state.get(rep_key_os, 0.0))
     else:
-        c1, c2 = st.columns(2)
-        with c1:
-            data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
-        with c2:
-            valor_val = st.number_input("💰 Valor (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+        if eh_prest_ext:
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
+            with c2:
+                valor_val = st.number_input("💰 Valor OS (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+            with c3:
+                repasse_val = st.number_input("💸 Repasse (R$)", min_value=0.0, step=0.5, format="%.2f", key=rep_key_os)
+        else:
+            c1, c2 = st.columns(2)
+            with c1:
+                data_val = st.date_input("Data", value=data_ini, format="DD/MM/YYYY", key=f"m_os_data_{nonce}")
+            with c2:
+                valor_val = st.number_input("💰 Valor OS (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+            repasse_val = 0.0
         if float(valor_val) == 0.0:
-            st.caption("Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro).")
+            st.caption(
+                "Valor OS R$ 0,00 (Sem Cobrança da empresa) — o repasse ao prestador será registrado normalmente no Financeiro."
+                if (eh_prest_ext and float(repasse_val) > 0)
+                else "Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro)."
+            )
 
     eh_vistoria_escolhida = eh_vistoria_com_modalidade(servico_escolhido)
     if eh_vistoria_escolhida:
@@ -4596,11 +4826,16 @@ def modal_finalizar_os(
         else:
             st.session_state.confirmacao_pendente = conf_id_os
 
-    detalhe_conf = (
-        f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()}"
-        if modo_prest
-        else f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • {fmt_moeda(valor_val)}"
-    )
+    if modo_prest:
+        detalhe_conf = f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()}"
+    elif eh_prest_ext and float(repasse_val) > 0:
+        detalhe_conf = (
+            f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • "
+            f"OS {fmt_moeda(valor_val)} • Repasse {fmt_moeda(repasse_val)}"
+        )
+    else:
+        detalhe_conf = f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()} • {fmt_moeda(valor_val)}"
+
     if render_caixa_confirmacao(
         conf_id_os,
         "⚠️ Deseja realmente finalizar esta OS?",
@@ -4623,6 +4858,8 @@ def modal_finalizar_os(
         sem_fin_emp = bool((emp_atual_obj or {}).get("sem_financeiro"))
         valor_gravar = 0.0 if sem_fin_emp else float(valor_val)
         status_final = "Sem Cobrança" if valor_gravar <= 0.0 else "Pendente"
+        repasse_gravar = float(repasse_val) if eh_prest_ext else 0.0
+        status_rep_final = "Pendente" if repasse_gravar > 0 else "Sem Repasse"
 
         payload = {
             "agendamento_id": imp["agendamento_id"] if imp else None,
@@ -4635,6 +4872,9 @@ def modal_finalizar_os(
             "placa": placa_val.strip().upper(),
             "data_vistoria": data_val.isoformat(),
             "valor": valor_gravar,
+            "valor_repasse": repasse_gravar,
+            "status_repasse": status_rep_final,
+            "data_pagamento_repasse": None,
             "tipo_vistoria": tipo_final,
             "foto_base64": foto_b64,
             "status_pagamento": status_final,
@@ -4652,10 +4892,11 @@ def modal_finalizar_os(
             if modo_prest:
                 st.session_state.aviso_sucesso = "Ordem de Serviço finalizada com sucesso!"
             else:
+                extra_rep = f" • Repasse: {fmt_moeda(repasse_gravar)}" if repasse_gravar > 0 else ""
                 st.session_state.aviso_sucesso = (
-                    f"OS finalizada ({prestador_sel}) — salva sem cobrança no Histórico!"
+                    f"OS finalizada ({prestador_sel}{extra_rep}) — salva sem cobrança da empresa!"
                     if status_final == "Sem Cobrança"
-                    else f"OS finalizada ({prestador_sel} • {fmt_moeda(valor_gravar)}) e enviada para o Financeiro!"
+                    else f"OS finalizada ({prestador_sel} • {fmt_moeda(valor_gravar)}{extra_rep}) e enviada para o Financeiro!"
                 )
             st.rerun()
         except Exception as e:
@@ -4757,16 +4998,48 @@ def modal_editar_agendamento(
         with av2:
             ea_placa = st.text_input("Placa", value=ag.get("placa") or "", key=f"m_ea_placa_{nonce}")
 
-        ad1, ad2, ad3 = st.columns([1.2, 1.0, 1.0])
+        ad1, ad2 = st.columns(2)
         with ad1:
             ea_data = st.date_input("Data", value=parse_data(ag.get("data_agendamento")), format="DD/MM/YYYY", key=f"m_ea_data_{nonce}")
         with ad2:
             ea_hora = st.time_input("Horário", value=parse_hora(ag.get("hora_agendamento")), key=f"m_ea_hora_{nonce}")
-        with ad3:
-            val_ini = float(ag.get("valor_previsto") or 0.0)
-            if val_ini <= 0 and not (ea_emp_obj or {}).get("sem_financeiro"):
-                val_ini = valor_padrao_servico(ea_emp_obj, ea_cat, ea_serv)
-            ea_val = st.number_input("💰 Valor (R$)", min_value=0.0, value=val_ini, step=1.0, format="%.2f", key=f"m_ea_val_{nonce}")
+
+        val_ini = float(ag.get("valor_previsto") or 0.0)
+        if val_ini <= 0 and not (ea_emp_obj or {}).get("sem_financeiro"):
+            val_ini = valor_padrao_servico(ea_emp_obj, ea_cat, ea_serv)
+
+        ea_eh_ext = ea_prest.strip().lower() != PRESTADOR_PADRAO.lower()
+        if ea_eh_ext:
+            ea_rep_key = f"m_ea_rep_{nonce}"
+            ea_rep_combo = f"m_ea_rep_c_{nonce}"
+            ea_combo_now = f"{ea_emp}|{ea_serv}|{ea_prest}"
+            if st.session_state.get(ea_rep_combo) != ea_combo_now:
+                if (
+                    ag.get("valor_repasse_previsto") is not None
+                    and float(ag.get("valor_repasse_previsto") or 0.0) > 0
+                    and ea_emp == emp_nome
+                    and ea_serv == tipo_serv_ag
+                    and ea_prest == prest_atual
+                ):
+                    sug_ea_rep = float(ag.get("valor_repasse_previsto"))
+                else:
+                    sug_ea_rep = sugerir_repasse_servico(
+                        ea_emp,
+                        ea_cat,
+                        ea_serv,
+                        obter_prestador_por_nome(ea_prest),
+                        valor_os=val_ini,
+                    )
+                st.session_state[ea_rep_key] = float(sug_ea_rep)
+                st.session_state[ea_rep_combo] = ea_combo_now
+            av_c1, av_c2 = st.columns(2)
+            with av_c1:
+                ea_val = st.number_input("💰 Valor OS (R$)", min_value=0.0, value=val_ini, step=1.0, format="%.2f", key=f"m_ea_val_{nonce}")
+            with av_c2:
+                ea_repasse = st.number_input("💸 Repasse Prestador (R$)", min_value=0.0, step=0.5, format="%.2f", key=ea_rep_key)
+        else:
+            ea_val = st.number_input("💰 Valor OS (R$)", min_value=0.0, value=val_ini, step=1.0, format="%.2f", key=f"m_ea_val_{nonce}")
+            ea_repasse = 0.0
 
         ea_obs = st.text_area("📝 Observação", value=obs_txt, height=68, key=f"m_ea_obs_{nonce}")
 
@@ -4797,7 +5070,7 @@ def modal_editar_agendamento(
                         )
                     else:
                         transf_em = ag.get("transferida_em")
-                        if ea_prest.strip().lower() == PRESTADOR_PADRAO.lower():
+                        if not ea_eh_ext:
                             transf_em = None
                         elif ea_prest.strip() != prest_atual:
                             transf_em = datetime.now(timezone.utc).isoformat()
@@ -4808,6 +5081,7 @@ def modal_editar_agendamento(
                             "prestador_nome": ea_prest,
                             "transferida_em": transf_em,
                             "valor_previsto": float(ea_val),
+                            "valor_repasse_previsto": float(ea_repasse) if ea_eh_ext else 0.0,
                             "cliente_nome": ea_cli.strip(),
                             "cliente_whatsapp": ea_wa.strip(),
                             "endereco": ea_end,
@@ -5251,7 +5525,7 @@ def modal_detalhes_os(
 
     c5, c6, c7 = st.columns(3)
     with c5:
-        e_valor = st.number_input("💰 Valor (R$)", min_value=0.0, value=float(vistoria.get("valor") or 0.0), step=1.0, format="%.2f", key=f"m_edos_val_{os_id}_{nonce}")
+        e_valor = st.number_input("💰 Valor OS (R$)", min_value=0.0, value=float(vistoria.get("valor") or 0.0), step=1.0, format="%.2f", key=f"m_edos_val_{os_id}_{nonce}")
     with c6:
         todas_op_serv = opcoes_serv + [o for o in (TIPOS_AMBOS_EXTRAS + TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
         serv_atual = extrair_servico_os(vistoria.get("tipo_vistoria"), cat_emp)
@@ -5259,7 +5533,37 @@ def modal_detalhes_os(
     with c7:
         statuses = ["Pendente", "Recebido", "Sem Cobrança"]
         s_atual = vistoria.get("status_pagamento") or "Pendente"
-        e_status = st.selectbox("Status", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0, key=f"m_edos_st_{os_id}_{nonce}")
+        e_status = st.selectbox("Status OS", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0, key=f"m_edos_st_{os_id}_{nonce}")
+
+    e_eh_ext = e_prest.strip().lower() != PRESTADOR_PADRAO.lower()
+    if e_eh_ext:
+        ed_rep_key = f"m_edos_rep_{os_id}_{nonce}"
+        ed_rep_combo = f"m_edos_repc_{os_id}_{nonce}"
+        ed_combo_now = f"{e_emp}|{e_serv}|{e_prest}"
+        if st.session_state.get(ed_rep_combo) != ed_combo_now:
+            if e_prest == prest_atual and e_emp == emp_atual and e_serv == serv_atual:
+                sug_ed_rep = obter_repasse_os(vistoria, obter_prestador_por_nome(e_prest))
+            else:
+                sug_ed_rep = sugerir_repasse_servico(
+                    e_emp,
+                    (mapa_empresas.get(e_emp, {})).get("categoria_servico") or "Vistoria",
+                    e_serv,
+                    obter_prestador_por_nome(e_prest),
+                    valor_os=float(e_valor),
+                )
+            st.session_state[ed_rep_key] = float(sug_ed_rep)
+            st.session_state[ed_rep_combo] = ed_combo_now
+
+        cr1, cr2 = st.columns(2)
+        with cr1:
+            e_repasse = st.number_input("💸 Repasse Prestador (R$)", min_value=0.0, step=0.5, format="%.2f", key=ed_rep_key)
+        with cr2:
+            op_st_rep = ["Pendente", "Pago"]
+            st_rep_ini = "Pago" if str(vistoria.get("status_repasse") or "") == "Pago" else "Pendente"
+            e_st_rep = st.selectbox("Acerto Repasse", op_st_rep, index=op_st_rep.index(st_rep_ini), key=f"m_edos_strep_{os_id}_{nonce}")
+    else:
+        e_repasse = 0.0
+        e_st_rep = "Sem Repasse"
 
     conf_del_os = f"m_del_os_{os_id}_{nonce}"
     b1, b2 = st.columns([2.2, 1.0])
@@ -5274,6 +5578,18 @@ def modal_detalhes_os(
                     nova_data_rec = hoje_br().isoformat()
                 elif e_status != "Recebido":
                     nova_data_rec = None
+
+                rep_grav = float(e_repasse) if e_eh_ext else 0.0
+                if (not e_eh_ext) or rep_grav <= 0:
+                    st_rep_grav = "Sem Repasse"
+                    dt_rep_grav = None
+                elif e_st_rep == "Pago":
+                    st_rep_grav = "Pago"
+                    dt_rep_grav = vistoria.get("data_pagamento_repasse") or hoje_br().isoformat()
+                else:
+                    st_rep_grav = "Pendente"
+                    dt_rep_grav = None
+
                 try:
                     supabase.table("vistorias").update(
                         {
@@ -5285,11 +5601,22 @@ def modal_detalhes_os(
                             "placa": e_placa.strip().upper(),
                             "data_vistoria": e_data.isoformat(),
                             "valor": 0.0 if e_status == "Sem Cobrança" else float(e_valor),
+                            "valor_repasse": rep_grav,
+                            "status_repasse": st_rep_grav,
+                            "data_pagamento_repasse": dt_rep_grav,
                             "tipo_vistoria": e_serv,
                             "status_pagamento": e_status,
                             "data_recebimento": nova_data_rec,
                         }
                     ).eq("id", os_id).execute()
+                    if vistoria.get("agendamento_id") and e_prest != prest_atual:
+                        try:
+                            supabase.table("agendamentos").update(
+                                {"prestador_nome": e_prest, "valor_repasse_previsto": rep_grav}
+                            ).eq("id", vistoria["agendamento_id"]).execute()
+                            limpar_cache_agendamentos()
+                        except Exception:
+                            pass
                     limpar_cache_vistorias()
                     st.session_state.pdfs_prontos.pop(os_id, None)
                     st.session_state.fin_edit_ver += 1
@@ -5326,7 +5653,7 @@ def modal_detalhes_os(
 
 
 # =========================================================
-# CARD DE AGENDAMENTO (ADM COM TRANSFERÊNCIA | PRESTADOR LIMPO)
+# CARD DE AGENDAMENTO (COM BOTÃO "🚗 A CAMINHO" E TRANSFERÊNCIA)
 # =========================================================
 def render_card_agendamento(
     ag: dict,
@@ -5364,6 +5691,7 @@ def render_card_agendamento(
     prest_ag = (ag.get("prestador_nome") or PRESTADOR_PADRAO).strip()
     eh_transferida = prest_ag.lower() != PRESTADOR_PADRAO.lower()
     val_prev_ag = float(ag.get("valor_previsto") or 0.0)
+    val_rep_ag = float(ag.get("valor_repasse_previsto") or 0.0) if eh_transferida else 0.0
     obs_txt = (ag.get("observacao") or "").strip()
     reagendada = (not concluida) and (not frustrada) and ("reagendado de" in obs_txt.lower())
 
@@ -5372,6 +5700,7 @@ def render_card_agendamento(
     saudacao = f"Olá {nome_cli}, tudo bem?" if nome_cli else "Olá, tudo bem?"
     desc_servico = descrever_servico_whatsapp(categoria_emp, tipo_serv_ag)
 
+    caminho_html = ""
     if concluida and (not modo_prest) and eh_servico_vistoria(ag, mapa_empresas):
         msg_wa = mensagem_oferta_rastreador(nome_cli, ag.get("veiculo", ""), ag.get("placa", ""), ag.get("data_agendamento", ""))
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
@@ -5410,7 +5739,7 @@ def render_card_agendamento(
             ag.get("hora_agendamento", ""),
         )
         wa_url = link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa)
-        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">🔄 Avisar Reagendamento</a>'
+        wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">🔄 Reagend.</a>'
     elif not concluida:
         placa_msg = f" (Placa {ag.get('placa', '')})" if (ag.get("placa") or "").strip() else ""
         if alerta_vermelho and (not modo_prest):
@@ -5427,6 +5756,19 @@ def render_card_agendamento(
         wa_html = f'<a class="wa-btn-wide" href="{wa_url}" target="_blank">💬 WhatsApp</a>' if wa_url else ""
     else:
         wa_html = ""
+
+    # Botão rápido "🚗 A caminho" (disponível para ADM e Prestador em atendimentos ativos)
+    if (not concluida) and (not frustrada) and (not pre_agendada):
+        msg_cam = mensagem_a_caminho_whatsapp(
+            nome_cli,
+            categoria_emp,
+            tipo_serv_ag,
+            ag.get("veiculo", ""),
+            ag.get("placa", ""),
+        )
+        cam_url = link_whatsapp(ag.get("cliente_whatsapp", ""), msg_cam)
+        if cam_url:
+            caminho_html = f'<a class="caminho-btn-wide" href="{cam_url}" target="_blank">🚗 A caminho</a>'
 
     maps_url = link_rota_maps(endereco_cli)
     maps_html = f'<a class="maps-btn-wide" href="{maps_url}" target="_blank">🗺️ Rota</a>' if (maps_url and not concluida) else ""
@@ -5502,13 +5844,19 @@ def render_card_agendamento(
         partes_info.append(f"🔧 {esc(tipo_serv_ag)}")
     if (not modo_prest) and val_prev_ag > 0:
         partes_info.append(f"💰 {esc(fmt_moeda(val_prev_ag))}")
+    if (not modo_prest) and val_rep_ag > 0:
+        partes_info.append(f"💸 Repasse {esc(fmt_moeda(val_rep_ag))}")
     if ag.get("cliente_whatsapp"):
         partes_info.append(f"📞 {esc(ag.get('cliente_whatsapp'))}")
     linha_info = " • ".join(partes_info)
 
     end_html = f'<div class="{sub_cls}">📍 {esc(endereco_cli)}</div>' if endereco_cli else ""
     obs_html = f'<div class="{sub_cls}">📝 <strong>Obs.:</strong> {esc(obs_txt)}</div>' if obs_txt else ""
-    links_row_html = f'<div class="cv-card-links-row">{wa_html}{maps_html}</div>' if (wa_html or maps_html) else ""
+    links_row_html = (
+        f'<div class="cv-card-links-row">{wa_html}{caminho_html}{maps_html}</div>'
+        if (wa_html or caminho_html or maps_html)
+        else ""
+    )
 
     render_html(
         f"""
@@ -5636,7 +5984,7 @@ def render_card_agendamento(
             if not frustrada:
                 if eh_transferida:
                     render_html('<span class="marker-drawer marker-hidden"></span>')
-                    if st.button("⇄ Trocar Prestador", key=f"{card_uid}_transf", use_container_width=True):
+                    if st.button("⇄ Trocar Prestador / Repasse", key=f"{card_uid}_transf", use_container_width=True):
                         modal_transferir_prestador(ag, prestadores, mapa_empresas, nonce=proximo_nonce())
                 else:
                     render_html('<span class="marker-hero-cta marker-hidden"></span>')
@@ -5645,7 +5993,7 @@ def render_card_agendamento(
 
     render_html('<div class="cv-card-sep"></div>')
 
-# ===== FIM DA PARTE 2 — COLE A PARTE 3 LOGO ABAIXO =====
+# ===== FIM DA PARTE 3 — COLE A PARTE 4 LOGO ABAIXO =====
 # =========================================================
 # BOTÃO BOLINHA CLARO / ESCURO E TELA 1: LOGIN UNIFICADO
 # =========================================================
@@ -6200,17 +6548,21 @@ def modal_prestador(prest: dict, nonce: int):
         )
 
     if not eh_adm:
+        st.caption(
+            "💡 Sugestão automática por OS: Stylus R$ 19,00 • ABG R$ 19,50 • Instalação R$ 50,00 • Manutenção/Retirada R$ 30,00 (sempre editável). "
+            "O campo abaixo serve como padrão para outras empresas."
+        )
         rc1, rc2 = st.columns(2)
         with rc1:
             tr_ini = (prest.get("tipo_repasse") if prest else "Fixo") or "Fixo"
             p_tipo_rep = st.selectbox(
-                "Tipo de Repasse",
+                "Repasse Padrão (outras)",
                 TIPOS_REPASSE_PRESTADOR,
                 index=TIPOS_REPASSE_PRESTADOR.index(tr_ini) if tr_ini in TIPOS_REPASSE_PRESTADOR else 0,
                 key=f"m_pr_trep_{nonce}",
             )
         with rc2:
-            lbl_rep = "Valor por OS (R$)" if p_tipo_rep == "Fixo" else "Percentual (%)"
+            lbl_rep = "Valor Padrão (R$)" if p_tipo_rep == "Fixo" else "Percentual (%)"
             p_val_rep = st.number_input(
                 lbl_rep,
                 min_value=0.0,
@@ -6378,10 +6730,13 @@ def modal_gerenciar_os_empresa(
         st.info("Nenhuma OS nesta lista.")
         return
 
-    mapa_os = {
-        f"OS #{x['id']} • {fmt_data_curta(x.get('data_vistoria'))} • {x.get('veiculo', '')} ({x.get('placa', '')}) — {fmt_moeda(x.get('valor', 0))}": x
-        for x in lista_os
-    }
+    mapa_os = {}
+    for x in lista_os:
+        rep_x = obter_repasse_os(x)
+        tag_rep = f" | Repasse {fmt_moeda(rep_x)}" if rep_x > 0 else ""
+        rot_x = f"OS #{x['id']} • {fmt_data_curta(x.get('data_vistoria'))} • {x.get('veiculo', '')} ({x.get('placa', '')}) — {fmt_moeda(x.get('valor', 0))}{tag_rep}"
+        mapa_os[rot_x] = x
+
     chave_sel = st.selectbox("Selecione a OS para editar ou excluir", list(mapa_os.keys()), key=f"m_fin_sel_os_{nonce}")
     os_sel = mapa_os[chave_sel]
     os_id = os_sel["id"]
@@ -6422,7 +6777,7 @@ def modal_gerenciar_os_empresa(
 
     c5, c6, c7 = st.columns(3)
     with c5:
-        e_valor = st.number_input("💰 Valor (R$)", min_value=0.0, value=float(os_sel.get("valor") or 0.0), step=1.0, format="%.2f", key=f"mf_val_{os_id}_{nonce}")
+        e_valor = st.number_input("💰 Valor OS (R$)", min_value=0.0, value=float(os_sel.get("valor") or 0.0), step=1.0, format="%.2f", key=f"mf_val_{os_id}_{nonce}")
     with c6:
         todas_op_serv = opcoes_serv + [o for o in (TIPOS_AMBOS_EXTRAS + TIPOS_VISTORIA_OPCOES + TIPOS_RASTREAMENTO_OPCOES) if o not in opcoes_serv]
         serv_atual = extrair_servico_os(os_sel.get("tipo_vistoria"), cat_emp)
@@ -6430,7 +6785,36 @@ def modal_gerenciar_os_empresa(
     with c7:
         statuses = ["Pendente", "Recebido", "Sem Cobrança"]
         s_atual = os_sel.get("status_pagamento") or "Pendente"
-        e_status = st.selectbox("Status", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0, key=f"mf_st_{os_id}_{nonce}")
+        e_status = st.selectbox("Status OS", statuses, index=statuses.index(s_atual) if s_atual in statuses else 0, key=f"mf_st_{os_id}_{nonce}")
+
+    e_eh_ext = e_prest.strip().lower() != PRESTADOR_PADRAO.lower()
+    if e_eh_ext:
+        mf_rep_key = f"mf_rep_{os_id}_{nonce}"
+        mf_rep_combo = f"mf_repc_{os_id}_{nonce}"
+        mf_combo_now = f"{e_emp}|{e_serv}|{e_prest}"
+        if st.session_state.get(mf_rep_combo) != mf_combo_now:
+            if e_prest == prest_atual and e_emp == emp_nome and e_serv == serv_atual:
+                sug_mf_rep = obter_repasse_os(os_sel, obter_prestador_por_nome(e_prest))
+            else:
+                sug_mf_rep = sugerir_repasse_servico(
+                    e_emp,
+                    (mapa_empresas.get(e_emp, {})).get("categoria_servico") or "Vistoria",
+                    e_serv,
+                    obter_prestador_por_nome(e_prest),
+                    valor_os=float(e_valor),
+                )
+            st.session_state[mf_rep_key] = float(sug_mf_rep)
+            st.session_state[mf_rep_combo] = mf_combo_now
+        cr1, cr2 = st.columns(2)
+        with cr1:
+            e_repasse = st.number_input("💸 Repasse Prestador (R$)", min_value=0.0, step=0.5, format="%.2f", key=mf_rep_key)
+        with cr2:
+            op_st_rep = ["Pendente", "Pago"]
+            st_rep_ini = "Pago" if str(os_sel.get("status_repasse") or "") == "Pago" else "Pendente"
+            e_st_rep = st.selectbox("Acerto Repasse", op_st_rep, index=op_st_rep.index(st_rep_ini), key=f"mf_strep_{os_id}_{nonce}")
+    else:
+        e_repasse = 0.0
+        e_st_rep = "Sem Repasse"
 
     conf_del_os = f"mf_del_os_{os_id}_{nonce}"
     b1, b2 = st.columns([2.1, 1.0])
@@ -6442,6 +6826,18 @@ def modal_gerenciar_os_empresa(
                 nova_data_rec = hoje_br().isoformat()
             elif e_status != "Recebido":
                 nova_data_rec = None
+
+            rep_grav = float(e_repasse) if e_eh_ext else 0.0
+            if (not e_eh_ext) or rep_grav <= 0:
+                st_rep_grav = "Sem Repasse"
+                dt_rep_grav = None
+            elif e_st_rep == "Pago":
+                st_rep_grav = "Pago"
+                dt_rep_grav = os_sel.get("data_pagamento_repasse") or hoje_br().isoformat()
+            else:
+                st_rep_grav = "Pendente"
+                dt_rep_grav = None
+
             try:
                 supabase.table("vistorias").update(
                     {
@@ -6453,11 +6849,22 @@ def modal_gerenciar_os_empresa(
                         "placa": e_placa.strip().upper(),
                         "data_vistoria": e_data.isoformat(),
                         "valor": 0.0 if e_status == "Sem Cobrança" else float(e_valor),
+                        "valor_repasse": rep_grav,
+                        "status_repasse": st_rep_grav,
+                        "data_pagamento_repasse": dt_rep_grav,
                         "tipo_vistoria": e_serv,
                         "status_pagamento": e_status,
                         "data_recebimento": nova_data_rec,
                     }
                 ).eq("id", os_id).execute()
+                if os_sel.get("agendamento_id") and e_prest != prest_atual:
+                    try:
+                        supabase.table("agendamentos").update(
+                            {"prestador_nome": e_prest, "valor_repasse_previsto": rep_grav}
+                        ).eq("id", os_sel["agendamento_id"]).execute()
+                        limpar_cache_agendamentos()
+                    except Exception:
+                        pass
                 limpar_cache_vistorias()
                 st.session_state.pdfs_prontos.pop(os_id, None)
                 st.session_state.aviso_sucesso = f"OS #{os_id} atualizada com sucesso!"
@@ -7045,7 +7452,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                                     st.session_state.cal_filtro_emp = None
                             st.rerun()
 
-# ===== FIM DA PARTE 3A — COLE A PARTE 3B (FINAL) LOGO ABAIXO =====
+# ===== FIM DA PARTE 4 — COLE A PARTE 5 (FINAL) LOGO ABAIXO =====
 # =========================================================
 # TELA 2: AGENDA (ADM COMPLETO | PRESTADOR SOMENTE SUAS OS)
 # =========================================================
@@ -7493,10 +7900,20 @@ def _render_card_os_concluida(
         linha_sub = f"{cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))}"
         lbl_btn_det = "📷 Ver detalhes / foto"
     else:
-        badges_dir = f'<span class="cv-badge-prest">👷 {esc(prest_v)}</span><span class="{badge}">{esc(st_pg)}</span>'
+        rep_v = obter_repasse_os(v)
+        st_rep_v = status_repasse_os(v, rep_v)
+        rep_badge_html = ""
+        rep_sub_txt = ""
+        if rep_v > 0:
+            rep_cls = "cv-badge-green" if st_rep_v == "Pago" else "cv-badge-amber"
+            rep_lbl = "✓ Repasse Pago" if st_rep_v == "Pago" else "💸 Repasse Pendente"
+            rep_badge_html = f'<span class="{rep_cls}">{rep_lbl}</span>'
+            rep_sub_txt = f" • 💸 Repasse: <strong style='color:var(--text);'>{fmt_moeda(rep_v)}</strong>"
+
+        badges_dir = f'<span class="cv-badge-prest">👷 {esc(prest_v)}</span><span class="{badge}">{esc(st_pg)}</span>{rep_badge_html}'
         linha_sub = (
             f"{cli_txt}{emp_inline} • 📅 {fmt_data_br(v['data_vistoria'])} • 🔧 {esc(v.get('tipo_vistoria', 'Cautelar'))} • "
-            f"<strong style='color:var(--text);'>{valor_str}</strong>"
+            f"<strong style='color:var(--text);'>{valor_str}</strong>{rep_sub_txt}"
         )
         lbl_btn_det = "📋 Ver foto / PDF / Editar"
 
@@ -7750,11 +8167,15 @@ def tela_empresas():
                 login_badge = ""
             else:
                 val_r = float(p.get("valor_repasse") or 0.0)
-                rep_txt = (
-                    f"Repasse: {val_r:.1f}% por OS"
-                    if "percent" in str(p.get("tipo_repasse") or "").lower()
-                    else f"Repasse: {fmt_moeda(val_r)} fixo por OS"
-                )
+                if val_r > 0:
+                    pad_extra = (
+                        f" • Outras: {val_r:.1f}%"
+                        if "percent" in str(p.get("tipo_repasse") or "").lower()
+                        else f" • Outras: {fmt_moeda(val_r)}"
+                    )
+                else:
+                    pad_extra = ""
+                rep_txt = f"Repasse editável por OS (Stylus R$ 19 • ABG R$ 19,50 • Inst. R$ 50 • Manut./Ret. R$ 30{pad_extra})"
                 badge_p = '<span class="cv-badge-green">Ativo</span>' if ativo_p else '<span class="cv-badge-amber">Inativo</span>'
                 if usuario_p and tem_senha_p:
                     login_badge = f'<span class="cv-badge-prest">🔑 Login: {esc(usuario_p)}</span>'
@@ -7814,7 +8235,7 @@ def tela_empresas():
             cat_badge = '<span class="cv-badge-purple">🔍 Vistoria</span>'
 
         if sem_fin_emp:
-            fin_txt = "Somente Agenda (Sem Cobrança)"
+            fin_txt = "Somente Agenda (Sem Cobrança • Repasse livre por OS)"
         elif cat_emp == "Rastreamento":
             fin_txt = "Instalação R$ 50 • Manut./Retirada R$ 30 (editável)"
         else:
@@ -7848,8 +8269,191 @@ def tela_empresas():
 
 
 # =========================================================
-# TELA 5: FINANCEIRO (PAINEL DE FILTRO: TODOS / ADM / PRESTADOR)
+# TELA 5: FINANCEIRO (A RECEBER + ACERTO / BAIXA DE REPASSES)
 # =========================================================
+def _render_bloco_acerto_repasses(
+    vists_escopo_todas: list,
+    mapa_prest: dict,
+    mapa_empresas: dict,
+    nomes_empresas: list,
+    nomes_prestadores: list,
+    ponto_base: str,
+    titulo_mes: str,
+    ano_ref: int,
+    mes_ref: int,
+    filtro_sel: str,
+):
+    grupos_rep = {}
+    for v in vists_escopo_todas:
+        rn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+        if rn.lower() == PRESTADOR_PADRAO.lower():
+            continue
+        p_obj = mapa_prest.get(rn) or {"nome": rn, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
+        rv = obter_repasse_os(v, p_obj)
+        if rv <= 0:
+            continue
+        sr = status_repasse_os(v, rv)
+        grp = grupos_rep.setdefault(rn, {"p_obj": p_obj, "pend": [], "pagos": [], "todas": []})
+        grp["todas"].append((v, rv, sr))
+        if sr == "Pago":
+            grp["pagos"].append((v, rv))
+        else:
+            grp["pend"].append((v, rv))
+
+    if not grupos_rep:
+        if filtro_sel != "Todos" and filtro_sel.lower() != PRESTADOR_PADRAO.lower():
+            st.caption("Nenhum repasse lançado para este prestador neste mês.")
+        return
+
+    st.markdown("#### 💸 Repasses a Pagar / Pagos (Prestadores)")
+
+    for nome_p, grp in sorted(grupos_rep.items(), key=lambda kv: kv[0].lower()):
+        p_obj = grp["p_obj"]
+        lista_pend = grp["pend"]
+        lista_pagos = grp["pagos"]
+        total_pend_p = sum(rv for _, rv in lista_pend)
+        total_pago_p = sum(rv for _, rv in lista_pagos)
+        uid_rep_base = f"rep_{re.sub(r'\\W+', '_', nome_p)}_{filtro_sel}_{ano_ref}_{mes_ref}"
+
+        # Card de repasse PENDENTE (A Pagar)
+        if lista_pend:
+            qtd_pp = len(lista_pend)
+            render_html(
+                f"""
+                <div class="cv-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="cv-card-title">👷 {esc(nome_p)}</span>
+                            <span class="cv-badge-amber">A Pagar</span>
+                        </div>
+                        <span style="font-weight:800;font-size:1.12rem;color:var(--text);">{fmt_moeda(total_pend_p)}</span>
+                    </div>
+                    <div class="cv-card-sub" style="margin-top:6px;">{qtd_pp} serviço(s) pendente(s) de acerto com o prestador</div>
+                </div>
+                """
+            )
+
+            col_pg, col_pdf_p = st.columns([3.0, 1.0])
+            with col_pg:
+                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+                render_html('<span class="marker-green marker-hidden"></span>')
+                conf_pagar_rep = f"conf_pg_rep_{uid_rep_base}"
+                if st.button("✓ Marcar Repasse como Pago", key=f"btn_pg_{uid_rep_base}", use_container_width=True):
+                    st.session_state.confirmacao_pendente = conf_pagar_rep
+                    st.rerun()
+            with col_pdf_p:
+                if PDF_DISPONIVEL:
+                    chave_pdf_rp = f"pdf_rp_{uid_rep_base}"
+                    if chave_pdf_rp in st.session_state.pdfs_prest_prontos:
+                        arq_rp = re.sub(r"\W+", "_", nome_p)
+                        st.download_button(
+                            "⬇️ Baixar",
+                            data=st.session_state.pdfs_prest_prontos[chave_pdf_rp],
+                            file_name=f"repasse_{arq_rp}_{ano_ref}_{mes_ref:02d}.pdf",
+                            mime="application/pdf",
+                            key=f"dl_{chave_pdf_rp}",
+                            use_container_width=True,
+                        )
+                    else:
+                        if st.button("📄 PDF", key=f"gen_{chave_pdf_rp}", use_container_width=True):
+                            st.session_state.pdfs_prest_prontos[chave_pdf_rp] = gerar_pdf_prestador(
+                                [v for v, _, _ in grp["todas"]],
+                                p_obj,
+                                titulo_mes,
+                            )
+                            st.rerun()
+
+            if render_caixa_confirmacao(
+                f"conf_pg_rep_{uid_rep_base}",
+                f"⚠️ Confirmar pagamento de {fmt_moeda(total_pend_p)} para {nome_p}?",
+                f"{qtd_pp} OS pendente(s) serão marcadas como Repasse Pago na data de hoje ({hoje_br().strftime('%d/%m/%Y')}).",
+                rotulo_sim="✓ Sim, marcar pago",
+                cor_sim="green",
+            ):
+                try:
+                    hoje_iso = hoje_br().isoformat()
+                    for v_item, rv_item in lista_pend:
+                        upd_r = {
+                            "status_repasse": "Pago",
+                            "data_pagamento_repasse": hoje_iso,
+                        }
+                        if v_item.get("valor_repasse") is None:
+                            upd_r["valor_repasse"] = float(rv_item)
+                        supabase.table("vistorias").update(upd_r).eq("id", v_item["id"]).execute()
+                    limpar_cache_vistorias()
+                    st.session_state.aviso_sucesso = f"Repasse de {fmt_moeda(total_pend_p)} marcado como Pago para {nome_p}!"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao dar baixa no repasse: {e}")
+
+        # Card de repasse JÁ PAGO
+        if lista_pagos:
+            qtd_pg = len(lista_pagos)
+            datas_pg = [v.get("data_pagamento_repasse") for v, _ in lista_pagos if v.get("data_pagamento_repasse")]
+            dt_pg_lbl = fmt_data_curta(max(datas_pg)) if datas_pg else "-"
+            render_html(
+                f"""
+                <div class="cv-card-green">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="cv-card-green-title">👷 {esc(nome_p)}</span>
+                            <span class="cv-badge-green">✓ Repasse pago em {dt_pg_lbl}</span>
+                        </div>
+                        <span class="cv-card-green-title">{fmt_moeda(total_pago_p)}</span>
+                    </div>
+                    <div class="cv-card-green-sub">{qtd_pg} serviço(s) já acertado(s)</div>
+                </div>
+                """
+            )
+            conf_est_rep = f"conf_est_rep_{uid_rep_base}"
+            render_html('<span class="marker-drawer marker-hidden"></span>')
+            if st.button(f"↩️ Desfazer baixa do repasse ({nome_p})", key=f"btn_est_rep_{uid_rep_base}", use_container_width=True):
+                st.session_state.confirmacao_pendente = conf_est_rep
+                st.rerun()
+
+            if render_caixa_confirmacao(
+                conf_est_rep,
+                f"⚠️ Desfazer baixa de repasse para {nome_p}?",
+                f"{qtd_pg} OS ({fmt_moeda(total_pago_p)}) voltarão como Repasse Pendente (A Pagar).",
+                rotulo_sim="↩️ Sim, desfazer baixa",
+                cor_sim="red",
+            ):
+                try:
+                    supabase.table("vistorias").update(
+                        {"status_repasse": "Pendente", "data_pagamento_repasse": None}
+                    ).in_("id", [v["id"] for v, _ in lista_pagos]).execute()
+                    limpar_cache_vistorias()
+                    st.session_state.aviso_sucesso = f"Baixa de repasse de {nome_p} desfeita."
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao desfazer baixa do repasse: {e}")
+
+        # Detalhamento das OS do prestador (permite editar valor de repasse individual, inclusive SAT Company / Sem Cobrança)
+        with st.expander(f"📋 Ver / Editar OS de {nome_p} ({len(grp['todas'])})", expanded=False):
+            for v_it, rv_it, sr_it in grp["todas"]:
+                st_tag = "✓ Pago" if sr_it == "Pago" else "⏳ A pagar"
+                c_txt, c_ed = st.columns([3.3, 1.0])
+                with c_txt:
+                    render_html(
+                        f'<div style="font-size:0.83rem;line-height:1.35;padding:3px 0;">'
+                        f'<strong>OS #{v_it["id"]}</strong> • {fmt_data_curta(v_it.get("data_vistoria"))} • '
+                        f'{esc(v_it.get("empresa_nome"))} • {esc(v_it.get("veiculo"))} ({esc(v_it.get("placa"))})<br>'
+                        f'<span style="color:var(--muted);">Repasse: <strong>{fmt_moeda(rv_it)}</strong> ({st_tag})</span></div>'
+                    )
+                with c_ed:
+                    if st.button("✏️ Editar", key=f"ed_rep_os_{uid_rep_base}_{v_it['id']}", use_container_width=True):
+                        modal_detalhes_os(
+                            v_it,
+                            mapa_empresas,
+                            nomes_empresas,
+                            nomes_prestadores,
+                            ponto_base=ponto_base,
+                            nonce=proximo_nonce(),
+                        )
+
+        render_html('<div class="cv-card-sep"></div>')
+
+
 def tela_financeiro():
     mostrar_aviso_pendente()
 
@@ -7925,11 +8529,26 @@ def tela_financeiro():
     total_recebido = sum(float(v.get("valor") or 0) for v in recebidas)
     total_faturavel = total_pendente + total_recebido
 
+    total_rep_escopo_pend = 0.0
+    total_rep_escopo_pago = 0.0
+    for v in vists_escopo_todas:
+        rn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+        rv = obter_repasse_os(v, mapa_prest.get(rn))
+        sr = status_repasse_os(v, rv)
+        if sr == "Pago":
+            total_rep_escopo_pago += rv
+        elif sr == "Pendente":
+            total_rep_escopo_pend += rv
+
     rotulo_hero = (
-        "💼 Total Líquido a Receber (Geral)"
+        "💼 Total Líquido a Receber (Empresas)"
         if filtro_sel == "Todos"
-        else f"💼 A Receber • {filtro_sel}"
+        else f"💼 A Receber (Empresas) • {filtro_sel}"
     )
+
+    pill_rep_extra = ""
+    if (total_rep_escopo_pend + total_rep_escopo_pago) > 0:
+        pill_rep_extra = f'<span class="cv-pill-light">💸 Repasses a Pagar: {fmt_moeda(total_rep_escopo_pend)}</span>'
 
     render_html(
         f"""
@@ -7938,8 +8557,9 @@ def tela_financeiro():
             <div class="cv-hero-value">{fmt_moeda(total_pendente)}</div>
             <div class="cv-hero-sub">{len(vistorias)} Serviços Faturáveis • {len(pendentes)} OS Pendentes • Total do Mês: {fmt_moeda(total_faturavel)}</div>
             <div class="cv-pill-row">
-                <span class="cv-pill-light">Pendente: {fmt_moeda(total_pendente)}</span>
+                <span class="cv-pill-light">A Receber: {fmt_moeda(total_pendente)}</span>
                 <span class="cv-pill-green">✓ Já Recebido: {fmt_moeda(total_recebido)}</span>
+                {pill_rep_extra}
             </div>
         </div>
         """
@@ -7950,11 +8570,19 @@ def tela_financeiro():
         for v in vistorias_mes_todas:
             rn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
             p_obj = mapa_prest.get(rn) or {"nome": rn, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
-            info_r = resumo_resp.setdefault(rn, {"qtd": 0, "prod": 0.0, "repasse": 0.0, "eh_adm": rn.lower() == PRESTADOR_PADRAO.lower()})
+            info_r = resumo_resp.setdefault(
+                rn,
+                {"qtd": 0, "prod": 0.0, "rep_pend": 0.0, "rep_pago": 0.0, "eh_adm": rn.lower() == PRESTADOR_PADRAO.lower()},
+            )
             val_os = 0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0)
+            rv = obter_repasse_os(v, p_obj)
+            sr = status_repasse_os(v, rv)
             info_r["qtd"] += 1
             info_r["prod"] += val_os
-            info_r["repasse"] += calcular_repasse_os(val_os, p_obj)
+            if sr == "Pago":
+                info_r["rep_pago"] += rv
+            elif sr == "Pendente":
+                info_r["rep_pend"] += rv
 
         if resumo_resp:
             linhas_div = []
@@ -7963,7 +8591,11 @@ def tela_financeiro():
                     tag_r = f'<span class="cv-dist-pill">Produção: {fmt_moeda(inf["prod"])}</span>'
                     icone_r = "🛡️"
                 else:
-                    tag_r = f'<span class="cv-dist-pill-closest">Prod.: {fmt_moeda(inf["prod"])} • Repasse: {fmt_moeda(inf["repasse"])}</span>'
+                    tag_r = (
+                        f'<span class="cv-dist-pill-closest">'
+                        f'A Pagar: {fmt_moeda(inf["rep_pend"])} • Pago: {fmt_moeda(inf["rep_pago"])}'
+                        f'</span>'
+                    )
                     icone_r = "👷"
                 linhas_div.append(
                     f'<div class="cv-route-item"><div>{icone_r} <strong>{esc(rn)}</strong> '
@@ -7982,10 +8614,6 @@ def tela_financeiro():
     else:
         prest_obj_sel = mapa_prest.get(filtro_sel) or {"nome": filtro_sel, "tipo_repasse": "Fixo", "valor_repasse": 0.0}
         eh_adm_sel = filtro_sel.lower() == PRESTADOR_PADRAO.lower()
-        total_rep_sel = sum(
-            calcular_repasse_os(0.0 if v.get("status_pagamento") == "Sem Cobrança" else float(v.get("valor") or 0.0), prest_obj_sel)
-            for v in vists_escopo_todas
-        )
         qtd_sem_cob = len(vists_escopo_todas) - len(vistorias)
         extra_sem_cob = f" (+ {qtd_sem_cob} sem cobrança)" if qtd_sem_cob > 0 else ""
 
@@ -7994,14 +8622,14 @@ def tela_financeiro():
             val_box = fmt_moeda(total_faturavel)
             sub_box = f"{len(vists_escopo_todas)} serviço(s) no mês{extra_sem_cob}"
         else:
-            regra_p = (
-                f"{float(prest_obj_sel.get('valor_repasse') or 0):.1f}% por OS"
-                if "percent" in str(prest_obj_sel.get("tipo_repasse") or "").lower()
-                else f"{fmt_moeda(prest_obj_sel.get('valor_repasse') or 0)} fixo por OS"
+            total_rep_sel = total_rep_escopo_pend + total_rep_escopo_pago
+            titulo_box = f"👷 Repasse ao Prestador — {filtro_sel}"
+            val_box = fmt_moeda(total_rep_escopo_pend)
+            sub_box = (
+                f"Saldo a pagar • Total no mês: {fmt_moeda(total_rep_sel)} • "
+                f"Já pago: {fmt_moeda(total_rep_escopo_pago)} • "
+                f"{len(vists_escopo_todas)} serviço(s){extra_sem_cob}"
             )
-            titulo_box = f"👷 Repasse ao Prestador — {filtro_sel} ({regra_p})"
-            val_box = fmt_moeda(total_rep_sel)
-            sub_box = f"{len(vists_escopo_todas)} serviço(s) no mês{extra_sem_cob} • Produção faturável: {fmt_moeda(total_faturavel)}"
 
         render_html(
             f"""
@@ -8026,6 +8654,19 @@ def tela_financeiro():
                 type="primary",
                 use_container_width=True,
             )
+
+    _render_bloco_acerto_repasses(
+        vists_escopo_todas,
+        mapa_prest,
+        mapa_empresas,
+        nomes_empresas,
+        nomes_prestadores,
+        ponto_base,
+        titulo_mes,
+        st.session_state.fin_ano,
+        st.session_state.fin_mes,
+        filtro_sel,
+    )
 
     st.markdown("#### A Receber por Empresa")
     grupos_pend = {}
