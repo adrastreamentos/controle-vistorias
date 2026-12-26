@@ -4248,6 +4248,37 @@ def gerar_pdf_prestador(vistorias: list, prest_obj: dict, titulo_periodo: str) -
 # =========================================================
 # JANELAS FLUTUANTES (@st.dialog) — AGENDAMENTO, TRANSFERÊNCIA E OS
 # =========================================================
+def _cb_add_veic_ag(ids_key: str, seq_key: str):
+    lista = list(st.session_state.get(ids_key) or [0])
+    nxt = int(st.session_state.get(seq_key, len(lista)))
+    lista.append(nxt)
+    st.session_state[ids_key] = lista
+    st.session_state[seq_key] = nxt + 1
+
+
+def _cb_rem_veic_ag(ids_key: str, vid: int):
+    lista = [x for x in (st.session_state.get(ids_key) or [0]) if x != vid]
+    st.session_state[ids_key] = lista if lista else [0]
+
+
+def _gerar_horarios_sequenciais(hora_inicio: str, qtd: int, disponiveis_data: list, custom: bool = False) -> list:
+    if qtd <= 1:
+        return [hora_inicio]
+    if not custom:
+        ini_min = hora_para_minutos(hora_inicio)
+        return [h for h in disponiveis_data if hora_para_minutos(h) >= ini_min][:qtd]
+    res = []
+    cur_min = hora_para_minutos(hora_inicio)
+    for _ in range(qtd):
+        if 11 * 60 + 30 <= cur_min < 13 * 60:
+            cur_min = 13 * 60
+        if cur_min > 22 * 60:
+            break
+        res.append(f"{cur_min // 60:02d}:{cur_min % 60:02d}")
+        cur_min += DURACAO_ATENDIMENTO_MIN
+    return res
+
+
 @st.dialog("📅 Novo Agendamento")
 def modal_novo_agendamento(
     data_default: date,
@@ -4294,11 +4325,48 @@ def modal_novo_agendamento(
         ponto_base=ponto_base,
     )
 
-    v1, v2 = st.columns([2, 1])
-    with v1:
-        veiculo = st.text_input("Veículo", key=f"m_ag_veic_{nonce}")
-    with v2:
-        placa = st.text_input("Placa", key=f"m_ag_placa_{nonce}")
+    veic_ids_key = f"m_ag_vids_{nonce}"
+    veic_seq_key = f"m_ag_vseq_{nonce}"
+    if veic_ids_key not in st.session_state:
+        st.session_state[veic_ids_key] = [0]
+    if veic_seq_key not in st.session_state:
+        st.session_state[veic_seq_key] = 1
+
+    veic_ids = list(st.session_state[veic_ids_key])
+    qtd_veic = len(veic_ids)
+
+    for idx_v, vid in enumerate(veic_ids, start=1):
+        if qtd_veic == 1:
+            v1, v2 = st.columns([2, 1])
+            with v1:
+                st.text_input("Veículo", key=f"m_ag_veic_{nonce}_{vid}")
+            with v2:
+                st.text_input("Placa", key=f"m_ag_placa_{nonce}_{vid}")
+        else:
+            v1, v2, v3 = st.columns([2.5, 1.25, 0.55])
+            with v1:
+                render_html('<span class="cv-addr-row-marker marker-hidden"></span>')
+                st.text_input(f"Veículo {idx_v}", key=f"m_ag_veic_{nonce}_{vid}")
+            with v2:
+                st.text_input(f"Placa {idx_v}", key=f"m_ag_placa_{nonce}_{vid}")
+            with v3:
+                st.button(
+                    "✖",
+                    key=f"m_ag_remv_{nonce}_{vid}",
+                    help=f"Remover Veículo {idx_v}",
+                    on_click=_cb_rem_veic_ag,
+                    args=(veic_ids_key, vid),
+                    use_container_width=True,
+                )
+
+    render_html('<span class="marker-lavender marker-hidden"></span>')
+    st.button(
+        "➕ Adicionar outro veículo",
+        key=f"m_ag_addv_{nonce}",
+        on_click=_cb_add_veic_ag,
+        args=(veic_ids_key, veic_seq_key),
+        use_container_width=True,
+    )
 
     data_ag = st.date_input("Data", value=data_default, format="DD/MM/YYYY", key=f"m_ag_data_{nonce}")
     data_iso_n = data_ag.isoformat()
@@ -4312,10 +4380,13 @@ def modal_novo_agendamento(
     if hsel_key_n in st.session_state and st.session_state[hsel_key_n] not in opcoes_hora_n:
         st.session_state[hsel_key_n] = opcoes_hora_n[0]
 
+    lbl_hora_n = f"Horário Inicial ({qtd_veic} blocos de 1h30)" if qtd_veic > 1 else "Horário Disponível"
+    alvo_sel_extra = hsel_key_n if (qtd_veic == 1 or not disponiveis_data) else None
+
     ch_sel, ch_add = st.columns([4.0, 0.7])
     with ch_sel:
         render_html('<span class="cv-hora-row-marker marker-hidden"></span>')
-        hora_sel_op = st.selectbox("Horário Disponível", opcoes_hora_n, key=hsel_key_n)
+        hora_sel_op = st.selectbox(lbl_hora_n, opcoes_hora_n, key=hsel_key_n)
     with ch_add:
         st.button(
             "➕",
@@ -4324,18 +4395,58 @@ def modal_novo_agendamento(
             disabled=(prox_ex_n is None or data_ag.weekday() == 6 or bloq_fer_n),
             help=f"Adicionar horário extra às {prox_ex_n} (+1h30)" if prox_ex_n else "Limite máximo de horários extras (22:00) atingido",
             on_click=_cb_adicionar_horario_extra,
-            args=(data_iso_n, qtd_ex_n, hsel_key_n, prox_ex_n),
+            args=(data_iso_n, qtd_ex_n, alvo_sel_extra, prox_ex_n),
             use_container_width=True,
         )
 
-    if hora_sel_op == "Outro horário...":
+    eh_custom_h = hora_sel_op == "Outro horário..."
+    if eh_custom_h:
         hora_escolhida_fmt = st.time_input(
-            "Informe o horário",
+            "Informe o horário inicial" if qtd_veic > 1 else "Informe o horário",
             value=time(8, 30),
             key=f"m_ag_hcustom_{nonce}_{data_iso_n}",
         ).strftime("%H:%M")
     else:
         hora_escolhida_fmt = hora_sel_op
+
+    horarios_lote = _gerar_horarios_sequenciais(
+        hora_escolhida_fmt,
+        qtd_veic,
+        disponiveis_data,
+        custom=eh_custom_h,
+    )
+
+    if qtd_veic > 1:
+        if len(horarios_lote) == qtd_veic:
+            linhas_prev = []
+            for idx_p, (vid_p, h_p) in enumerate(zip(veic_ids, horarios_lote), start=1):
+                v_p = (st.session_state.get(f"m_ag_veic_{nonce}_{vid_p}") or "").strip() or f"Veículo {idx_p}"
+                pl_p = (st.session_state.get(f"m_ag_placa_{nonce}_{vid_p}") or "").strip().upper()
+                vp_lbl = f"{v_p} ({pl_p})" if pl_p else v_p
+                linhas_prev.append(
+                    f'<div class="cv-route-item"><div>🚗 <strong>{esc(vp_lbl)}</strong></div>'
+                    f'<span class="cv-slot-pill-free">⏰ {h_p}</span></div>'
+                )
+            render_html(
+                f"""
+                <div class="cv-prest-summary-box">
+                    <div style="font-size:0.80rem;font-weight:800;color:var(--purple-soft-text);margin-bottom:4px;">
+                        📅 Horários reservados em sequência ({qtd_veic} OS individuais)
+                    </div>
+                    {''.join(linhas_prev)}
+                </div>
+                """
+            )
+        else:
+            st.warning(
+                f"⚠️ Faltam horários livres em {data_ag.strftime('%d/%m')} a partir das {hora_escolhida_fmt} "
+                f"para os {qtd_veic} veículos (há {len(horarios_lote)} disponível(is)). "
+                + (
+                    "Toque em ➕ acima para liberar horários extras ou escolha um horário inicial mais cedo."
+                    if prox_ex_n
+                    else "Escolha um horário inicial mais cedo ou outra data."
+                )
+            )
 
     val_key = f"m_ag_val_{nonce}"
     combo_key = f"m_ag_val_combo_{nonce}"
@@ -4346,6 +4457,8 @@ def modal_novo_agendamento(
 
     eh_ext_novo = prest_sel.strip().lower() != PRESTADOR_PADRAO.lower()
     prest_obj_novo = obter_prestador_por_nome(prest_sel)
+    lbl_val_os = "💰 Valor por OS (R$)" if qtd_veic > 1 else "💰 Valor da OS (R$)"
+    lbl_rep_os = "💸 Repasse por OS (R$)" if qtd_veic > 1 else "💸 Repasse Prestador (R$)"
 
     if eh_ext_novo:
         rep_key = f"m_ag_rep_{nonce}"
@@ -4364,14 +4477,24 @@ def modal_novo_agendamento(
             st.session_state[rep_combo_key] = rep_combo_atual
         cv1, cv2 = st.columns(2)
         with cv1:
-            valor_prev = st.number_input("💰 Valor da OS (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+            valor_prev = st.number_input(lbl_val_os, min_value=0.0, step=1.0, format="%.2f", key=val_key)
         with cv2:
-            repasse_prev = st.number_input("💸 Repasse Prestador (R$)", min_value=0.0, step=0.5, format="%.2f", key=rep_key)
+            repasse_prev = st.number_input(lbl_rep_os, min_value=0.0, step=0.5, format="%.2f", key=rep_key)
     else:
-        valor_prev = st.number_input("💰 Valor da OS (R$)", min_value=0.0, step=1.0, format="%.2f", key=val_key)
+        valor_prev = st.number_input(lbl_val_os, min_value=0.0, step=1.0, format="%.2f", key=val_key)
         repasse_prev = 0.0
 
-    if (emp_obj or {}).get("sem_financeiro"):
+    if qtd_veic > 1:
+        total_os_prev = float(valor_prev) * qtd_veic
+        extra_rep_tot = (
+            f" • Repasse total: {fmt_moeda(float(repasse_prev) * qtd_veic)}"
+            if (eh_ext_novo and float(repasse_prev) > 0)
+            else ""
+        )
+        st.caption(
+            f"💡 Serão criadas **{qtd_veic} OS individuais** — total previsto: **{fmt_moeda(total_os_prev)}**{extra_rep_tot}."
+        )
+    elif (emp_obj or {}).get("sem_financeiro"):
         st.caption(
             "Empresa sem cobrança no Financeiro — o repasse ao prestador continua sendo controlado normalmente."
             if eh_ext_novo
@@ -4396,54 +4519,82 @@ def modal_novo_agendamento(
                 else f"Não há mais horários livres em {data_ag.strftime('%d/%m')} — escolha outra data."
             )
 
-    if any(horarios_colidem(hora_escolhida_fmt, h_oc) for h_oc in ocupados_data):
-        st.error(f"⛔ O horário {hora_escolhida_fmt} conflita com outro atendimento (faixa de 1h30)!")
+    conflitos_prev = [h for h in horarios_lote if any(horarios_colidem(h, h_oc) for h_oc in ocupados_data)]
+    if conflitos_prev:
+        st.error(f"⛔ O(s) horário(s) {', '.join(conflitos_prev)} conflita(m) com outro atendimento (faixa de 1h30)!")
 
+    lbl_btn_save = f"📅 Salvar {qtd_veic} Agendamentos na Agenda" if qtd_veic > 1 else "📅 Salvar na Agenda"
     render_html('<span class="marker-hero-cta marker-hidden"></span>')
-    if st.button("📅 Salvar na Agenda", key=f"m_ag_save_{nonce}", use_container_width=True):
-        if not empresa_sel or not cliente_nome.strip() or not veiculo.strip() or not placa.strip():
-            st.warning("Preencha Empresa, Cliente, Veículo e Placa.")
+    if st.button(lbl_btn_save, key=f"m_ag_save_{nonce}", use_container_width=True):
+        if not empresa_sel or not cliente_nome.strip():
+            st.warning("Preencha Empresa e Cliente.")
             return
-        valido_h, msg_h = validar_horario_atendimento(
-            data_ag,
-            hora_escolhida_fmt,
-            feriados=feriados,
-            bloquear_passado=True,
-        )
-        if not valido_h:
-            st.error(msg_h)
-            return
-        conflito = verificar_conflito_horario(data_iso_n, hora_escolhida_fmt)
-        if conflito:
+
+        veiculos_lote = []
+        for idx_v, vid in enumerate(veic_ids, start=1):
+            v_txt = (st.session_state.get(f"m_ag_veic_{nonce}_{vid}") or "").strip()
+            p_txt = (st.session_state.get(f"m_ag_placa_{nonce}_{vid}") or "").strip().upper()
+            if not v_txt or not p_txt:
+                suf_rem = " (ou toque em ✖ para remover a linha)." if qtd_veic > 1 else "."
+                st.warning(f"Preencha Veículo e Placa do Veículo {idx_v}{suf_rem}")
+                return
+            veiculos_lote.append((v_txt, p_txt))
+
+        if len(horarios_lote) < len(veiculos_lote):
             st.error(
-                f"⛔ Conflito de horário (faixa de 1h30) em {data_ag.strftime('%d/%m/%Y')} às "
-                f"{conflito.get('hora_agendamento', '')} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
+                f"⛔ Não há horários livres suficientes em {data_ag.strftime('%d/%m/%Y')} a partir das {hora_escolhida_fmt} "
+                f"para os {len(veiculos_lote)} veículos. Libere horários extras no ➕ ou escolha outro horário."
             )
             return
 
-        payload_novo = {
-            "empresa_id": None,
-            "empresa_nome": empresa_sel.strip(),
-            "tipo_servico": tipo_serv_sel,
-            "prestador_nome": prest_sel,
-            "transferida_em": datetime.now(timezone.utc).isoformat() if eh_ext_novo else None,
-            "valor_previsto": float(valor_prev),
-            "valor_repasse_previsto": float(repasse_prev) if eh_ext_novo else 0.0,
-            "cliente_nome": cliente_nome.strip(),
-            "cliente_whatsapp": cliente_wa.strip(),
-            "endereco": endereco_cli,
-            "veiculo": veiculo.strip(),
-            "placa": placa.strip().upper(),
-            "data_agendamento": data_iso_n,
-            "hora_agendamento": hora_escolhida_fmt,
-            "observacao": obs_novo.strip(),
-            "status": "Agendada",
-            "origem": "App",
-        }
+        for idx_h, h_slot in enumerate(horarios_lote, start=1):
+            valido_h, msg_h = validar_horario_atendimento(
+                data_ag,
+                h_slot,
+                feriados=feriados,
+                bloquear_passado=True,
+            )
+            if not valido_h:
+                prefixo_v = f"Veículo {idx_h} ({h_slot}): " if qtd_veic > 1 else ""
+                st.error(f"{prefixo_v}{msg_h}")
+                return
+            conflito = verificar_conflito_horario(data_iso_n, h_slot)
+            if conflito:
+                st.error(
+                    f"⛔ Conflito de horário (faixa de 1h30) em {data_ag.strftime('%d/%m/%Y')} às "
+                    f"{conflito.get('hora_agendamento', '')} ({conflito.get('empresa_nome', '')} — {conflito.get('veiculo', '')})."
+                )
+                return
+
+        erros_gcal = []
+        agora_iso = datetime.now(timezone.utc).isoformat() if eh_ext_novo else None
         try:
-            ev_id_novo, err_g = gcal_criar_evento(payload_novo, mapa_empresas=mapa_empresas)
-            payload_novo["google_event_id"] = ev_id_novo
-            supabase.table("agendamentos").insert(payload_novo).execute()
+            for (v_txt, p_txt), h_slot in zip(veiculos_lote, horarios_lote):
+                payload_novo = {
+                    "empresa_id": None,
+                    "empresa_nome": empresa_sel.strip(),
+                    "tipo_servico": tipo_serv_sel,
+                    "prestador_nome": prest_sel,
+                    "transferida_em": agora_iso,
+                    "valor_previsto": float(valor_prev),
+                    "valor_repasse_previsto": float(repasse_prev) if eh_ext_novo else 0.0,
+                    "cliente_nome": cliente_nome.strip(),
+                    "cliente_whatsapp": cliente_wa.strip(),
+                    "endereco": endereco_cli,
+                    "veiculo": v_txt,
+                    "placa": p_txt,
+                    "data_agendamento": data_iso_n,
+                    "hora_agendamento": h_slot,
+                    "observacao": obs_novo.strip(),
+                    "status": "Agendada",
+                    "origem": "App",
+                }
+                ev_id_novo, err_g = gcal_criar_evento(payload_novo, mapa_empresas=mapa_empresas)
+                if err_g:
+                    erros_gcal.append(f"{h_slot}: {err_g}")
+                payload_novo["google_event_id"] = ev_id_novo
+                supabase.table("agendamentos").insert(payload_novo).execute()
+
             limpar_cache_agendamentos()
             st.session_state.form_ag_ver += 1
             st.session_state.cal_filtro_emp = None
@@ -4458,12 +4609,19 @@ def modal_novo_agendamento(
                 st.session_state.agenda_filtro = "Amanhã"
             else:
                 st.session_state.agenda_filtro = "Calendário"
-            st.session_state.aviso_sucesso = (
-                f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {hora_escolhida_fmt} "
-                f"({prest_sel}) com alarmes no Google Agenda!"
-            )
-            if err_g:
-                st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {err_g}"
+
+            if len(veiculos_lote) == 1:
+                st.session_state.aviso_sucesso = (
+                    f"Agendamento salvo para {data_ag.strftime('%d/%m/%Y')} às {horarios_lote[0]} "
+                    f"({prest_sel}) com alarmes no Google Agenda!"
+                )
+            else:
+                st.session_state.aviso_sucesso = (
+                    f"{len(veiculos_lote)} agendamentos salvos para {data_ag.strftime('%d/%m/%Y')} "
+                    f"({', '.join(horarios_lote)}) ({prest_sel}) com alarmes no Google Agenda!"
+                )
+            if erros_gcal:
+                st.session_state.aviso_alerta = f"Salvo no app, mas aviso no Google Agenda: {' | '.join(erros_gcal)}"
             st.rerun()
         except Exception as e:
             st.error(f"Erro ao salvar agendamento: {e}")
