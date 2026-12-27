@@ -87,7 +87,7 @@ COLUNAS_VISTORIA_LEVE = (
     "id, agendamento_id, empresa_id, empresa_nome, cliente_nome, endereco, "
     "veiculo, placa, data_vistoria, valor, tipo_vistoria, status_pagamento, "
     "data_recebimento, prestador_nome, valor_repasse, status_repasse, "
-    "data_pagamento_repasse, rastreador_imei, created_at"
+    "data_pagamento_repasse, rastreador_codigo_id, rastreador_imei, created_at"
 )
 
 MESES_PT = {
@@ -120,7 +120,6 @@ DIAS_SEMANA_RADAR = [
     "Terça",
     "Quarta",
     "Quinta",
-    "Sexta",
     "Sábado",
     "Domingo",
 ]
@@ -2214,6 +2213,34 @@ def normalizar_busca(texto: str) -> str:
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
+def fmt_identificacao_rastreador(codigo_id: str = "", imei: str = "", modelo: str = "") -> str:
+    partes = []
+    cid = str(codigo_id or "").strip()
+    im = str(imei or "").strip()
+    mod = str(modelo or "").strip()
+    if cid:
+        partes.append(f"ID: {cid}")
+    if im:
+        partes.append(f"IMEI: {im}")
+    if mod:
+        partes.append(mod)
+    return " • ".join(partes) if partes else "Sem identificação"
+
+
+def empresas_rastreador_compativeis(origem_rast: str, empresa_os: str) -> bool:
+    o = normalizar_busca(origem_rast)
+    e = normalizar_busca(empresa_os)
+    if not o or not e:
+        return False
+    if o == e or (o in e) or (e in o):
+        return True
+    if ("sat" in o) and ("sat" in e):
+        return True
+    if ("ad rastreamento" in o) and ("ad rastreamento" in e):
+        return True
+    return False
+
+
 def valor_padrao_servico(emp_obj: dict, categoria_emp: str, tipo_serv: str) -> float:
     """Retorna 0,00 se a empresa for sem controle financeiro; R$ 50/30/30 para Rastreamento; ou valor padrão da empresa."""
     if (emp_obj or {}).get("sem_financeiro"):
@@ -2494,6 +2521,7 @@ def corresponde_busca(reg: dict, termo: str) -> bool:
         str(reg.get("tipo_servico") or ""),
         str(reg.get("endereco") or ""),
         str(reg.get("observacao") or ""),
+        str(reg.get("codigo_id") or reg.get("rastreador_codigo_id") or ""),
         str(reg.get("rastreador_imei") or reg.get("imei") or ""),
         str(reg.get("modelo") or ""),
         fmt_data_br(reg.get("data_vistoria") or reg.get("data_agendamento") or reg.get("data_cadastro") or ""),
@@ -3924,9 +3952,9 @@ def limpar_cache_rastreadores():
     carregar_rastreadores.clear()
 
 
-def estornar_rastreador_os(os_id: int, imei_os: str = None):
+def estornar_rastreador_os(os_id: int, codigo_id_os: str = None, imei_os: str = None):
     """Ao reabrir ou excluir uma OS, devolve o rastreador vinculado ao estoque (Central ou Prestador)."""
-    if not os_id and not imei_os:
+    if not os_id and not codigo_id_os and not imei_os:
         return
     try:
         rows = []
@@ -3939,7 +3967,17 @@ def estornar_rastreador_os(os_id: int, imei_os: str = None):
                 .data
                 or []
             )
-        if not rows and imei_os:
+        if not rows and codigo_id_os and str(codigo_id_os).strip():
+            rows = (
+                supabase.table("vistorias_rastreadores")
+                .select("id, prestador_nome")
+                .eq("codigo_id", str(codigo_id_os).strip())
+                .eq("status", "Instalado")
+                .execute()
+                .data
+                or []
+            )
+        if not rows and imei_os and str(imei_os).strip():
             rows = (
                 supabase.table("vistorias_rastreadores")
                 .select("id, prestador_nome")
@@ -4103,8 +4141,12 @@ def gerar_pdf_individual(vistoria: dict, foto_base64: str = None) -> bytes:
         ("Data", fmt_data_br(vistoria.get("data_vistoria"))),
         ("Tipo de Serviço", vistoria.get("tipo_vistoria", "Cautelar")),
     ]
-    if vistoria.get("rastreador_imei"):
-        campos.append(("Rastreador (ID/IMEI)", vistoria.get("rastreador_imei")))
+    cid_r = (vistoria.get("rastreador_codigo_id") or "").strip()
+    imei_r = (vistoria.get("rastreador_imei") or "").strip()
+    if cid_r:
+        campos.append(("Rastreador (ID)", cid_r))
+    if imei_r:
+        campos.append(("Rastreador (IMEI)", imei_r))
     campos.extend(
         [
             ("Valor do Serviço", "Sem Cobrança" if vistoria.get("status_pagamento") == "Sem Cobrança" else fmt_moeda(vistoria.get("valor", 0))),
@@ -5026,60 +5068,68 @@ def modal_finalizar_os(
                 else "Valor R$ 0,00: será salvo como Sem Cobrança (não entra como pendente no Financeiro)."
             )
 
-    # Vínculo leve com Estoque de Rastreadores (carrega o banco SOMENTE em serviços de Instalação)
+    # Vínculo travado por empresa com o Estoque de Rastreadores (carrega o banco SOMENTE em serviços de Instalação)
     r_sel_obj = None
     eh_instalacao_rast = "instala" in str(servico_escolhido or "").lower()
     if eh_instalacao_rast:
         todos_r = carregar_rastreadores()
         p_alvo = prestador_sel.strip().lower()
-        emp_alvo_low = str(empresa_sel or "").strip().lower()
-
-        def _prio_rast(r: dict):
-            st_r = str(r.get("status") or "")
-            p_r = (r.get("prestador_nome") or "").strip().lower()
-            orig_r = str(r.get("empresa_origem") or "").strip().lower()
-            match_emp = 0 if (emp_alvo_low and (emp_alvo_low in orig_r or orig_r in emp_alvo_low)) else 1
-            if eh_prest_ext:
-                pos_holder = 0 if (st_r == "Com Prestador" and p_r == p_alvo) else (1 if st_r == "Na Central" else 2)
-            else:
-                pos_holder = 0 if st_r == "Na Central" else 1
-            return (pos_holder, match_emp, str(r.get("imei") or ""))
 
         if modo_prest:
             disponiveis_r = [
                 r for r in todos_r
-                if r.get("status") == "Com Prestador" and (r.get("prestador_nome") or "").strip().lower() == p_alvo
+                if r.get("status") == "Com Prestador"
+                and (r.get("prestador_nome") or "").strip().lower() == p_alvo
+                and empresas_rastreador_compativeis(r.get("empresa_origem"), empresa_sel)
             ]
         else:
             disponiveis_r = [
                 r for r in todos_r
-                if r.get("status") == "Na Central"
-                or (
-                    r.get("status") == "Com Prestador"
-                    and ((not eh_prest_ext) or (r.get("prestador_nome") or "").strip().lower() == p_alvo)
+                if empresas_rastreador_compativeis(r.get("empresa_origem"), empresa_sel)
+                and (
+                    r.get("status") == "Na Central"
+                    or (
+                        r.get("status") == "Com Prestador"
+                        and ((not eh_prest_ext) or (r.get("prestador_nome") or "").strip().lower() == p_alvo)
+                    )
                 )
             ]
 
-        disponiveis_r.sort(key=_prio_rast)
+        def _ord_rast(r: dict):
+            st_r = str(r.get("status") or "")
+            p_r = (r.get("prestador_nome") or "").strip().lower()
+            pos_holder = (
+                (0 if (st_r == "Com Prestador" and p_r == p_alvo) else 1)
+                if eh_prest_ext
+                else (0 if st_r == "Na Central" else 1)
+            )
+            return (pos_holder, str(r.get("codigo_id") or ""), str(r.get("imei") or ""))
+
+        disponiveis_r.sort(key=_ord_rast)
+
         if disponiveis_r:
             opcoes_r_lbl = ["Sem equipamento / Não vincular"]
             mapa_r_opt = {}
             for r in disponiveis_r:
-                loc_r = f"Com {r.get('prestador_nome')}" if r.get("status") == "Com Prestador" else "Na Central"
-                lbl_r = f"📡 {r.get('imei')} • {r.get('empresa_origem')} ({loc_r})"
+                ident_r = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"), r.get("modelo"))
+                if modo_prest:
+                    lbl_r = f"📡 {ident_r}"
+                else:
+                    loc_r = f"Com {r.get('prestador_nome')}" if r.get("status") == "Com Prestador" else "Na Central"
+                    lbl_r = f"📡 {ident_r} ({loc_r})"
                 opcoes_r_lbl.append(lbl_r)
                 mapa_r_opt[lbl_r] = r
             r_escolhido_lbl = st.selectbox(
-                "📡 Rastreador utilizado (baixa automática no estoque)",
+                f"📡 Rastreador utilizado ({empresa_sel})",
                 opcoes_r_lbl,
                 key=f"m_os_rast_{nonce}_{prestador_sel}_{empresa_sel}",
             )
             r_sel_obj = mapa_r_opt.get(r_escolhido_lbl)
         else:
             st.caption(
-                "📡 Nenhum rastreador disponível no seu estoque no momento."
+                f"📡 Nenhum rastreador da {empresa_sel} disponível no seu estoque no momento."
                 if modo_prest
-                else "📡 Nenhum rastreador disponível em estoque (cadastre em Estoque quando precisar)."
+                else f"📡 Nenhum rastreador da {empresa_sel} disponível em estoque."
             )
 
     eh_vistoria_escolhida = eh_vistoria_com_modalidade(servico_escolhido)
@@ -5141,7 +5191,12 @@ def modal_finalizar_os(
         else:
             st.session_state.confirmacao_pendente = conf_id_os
 
-    extra_rast_conf = f" • Rastreador {r_sel_obj['imei']}" if r_sel_obj else ""
+    ident_sel = (
+        fmt_identificacao_rastreador(r_sel_obj.get("codigo_id"), r_sel_obj.get("imei"))
+        if r_sel_obj
+        else ""
+    )
+    extra_rast_conf = f" • Rastreador {ident_sel}" if ident_sel else ""
     if modo_prest:
         detalhe_conf = f"{veiculo_val.strip()} ({placa_val.strip().upper()}) • {empresa_sel.strip()}{extra_rast_conf}"
     elif eh_prest_ext and float(repasse_val) > 0:
@@ -5195,7 +5250,8 @@ def modal_finalizar_os(
             "foto_base64": foto_b64,
             "status_pagamento": status_final,
             "data_recebimento": None,
-            "rastreador_imei": r_sel_obj["imei"] if r_sel_obj else None,
+            "rastreador_codigo_id": (r_sel_obj.get("codigo_id") or None) if r_sel_obj else None,
+            "rastreador_imei": (r_sel_obj.get("imei") or None) if r_sel_obj else None,
         }
         try:
             res_ins = supabase.table("vistorias").insert(payload).execute()
@@ -5223,7 +5279,7 @@ def modal_finalizar_os(
                 limpar_cache_agendamentos()
             limpar_cache_vistorias()
             st.session_state.form_os_ver += 1
-            msg_rast = f" • Rastreador {r_sel_obj['imei']} baixado do estoque" if r_sel_obj else ""
+            msg_rast = f" • Rastreador {ident_sel} baixado do estoque" if ident_sel else ""
             if modo_prest:
                 st.session_state.aviso_sucesso = f"Ordem de Serviço finalizada com sucesso{msg_rast}!"
             else:
@@ -5710,15 +5766,17 @@ def modal_detalhes_os(
     st.markdown(f"**OS #{os_id} — {vistoria.get('veiculo', '')} ({vistoria.get('placa', '')})**")
 
     chave_foto = f"os_foto_{os_id}"
+    cid_v = (vistoria.get("rastreador_codigo_id") or "").strip()
     imei_v = (vistoria.get("rastreador_imei") or "").strip()
+    ident_v = fmt_identificacao_rastreador(cid_v, imei_v) if (cid_v or imei_v) else ""
 
     # Visão simplificada do prestador: apenas dados operacionais e foto (sem valores nem financeiro)
     if eh_modo_prestador():
         st.write(f"**Empresa:** {vistoria.get('empresa_nome') or '-'}")
         st.write(f"**Serviço:** {vistoria.get('tipo_vistoria') or '-'}")
         st.write(f"**Data:** {fmt_data_br(vistoria.get('data_vistoria'))}")
-        if imei_v:
-            st.write(f"**📡 Rastreador (ID/IMEI):** `{imei_v}`")
+        if ident_v:
+            st.write(f"**📡 Rastreador:** {ident_v}")
         if vistoria.get("cliente_nome"):
             st.write(f"**Cliente:** {vistoria.get('cliente_nome')}")
         if vistoria.get("endereco"):
@@ -5742,8 +5800,8 @@ def modal_detalhes_os(
             )
         return
 
-    if imei_v:
-        st.info(f"📡 **Rastreador vinculado:** `{imei_v}`")
+    if ident_v:
+        st.info(f"📡 **Rastreador vinculado:** {ident_v}")
 
     p_col1, p_col2 = st.columns(2)
     with p_col1:
@@ -5794,7 +5852,7 @@ def modal_detalhes_os(
             args=("confirmacao_pendente", conf_reabrir),
             use_container_width=True,
         )
-        msg_reabrir_extra = " O rastreador vinculado voltará ao estoque." if imei_v else ""
+        msg_reabrir_extra = " O rastreador vinculado voltará ao estoque." if ident_v else ""
         if render_caixa_confirmacao(
             conf_reabrir,
             f"⚠️ Reabrir OS #{os_id} na Agenda?",
@@ -5818,7 +5876,7 @@ def modal_detalhes_os(
                         mapa_empresas=mapa_empresas,
                         concluida=False,
                     )
-                estornar_rastreador_os(os_id, imei_v)
+                estornar_rastreador_os(os_id, cid_v, imei_v)
                 supabase.table("vistorias").delete().eq("id", os_id).execute()
                 limpar_cache_agendamentos()
                 limpar_cache_vistorias()
@@ -5985,7 +6043,7 @@ def modal_detalhes_os(
         cor_sim="red",
     ):
         try:
-            estornar_rastreador_os(os_id, imei_v)
+            estornar_rastreador_os(os_id, cid_v, imei_v)
             supabase.table("vistorias").delete().eq("id", os_id).execute()
             limpar_cache_vistorias()
             st.session_state.pdfs_prontos.pop(os_id, None)
@@ -7087,8 +7145,10 @@ def modal_gerenciar_os_empresa(
     os_sel = mapa_os[chave_sel]
     os_id = os_sel["id"]
 
-    if (os_sel.get("rastreador_imei") or "").strip():
-        st.caption(f"📡 Rastreador vinculado: `{os_sel.get('rastreador_imei')}`")
+    cid_sel = (os_sel.get("rastreador_codigo_id") or "").strip()
+    imei_sel = (os_sel.get("rastreador_imei") or "").strip()
+    if cid_sel or imei_sel:
+        st.caption(f"📡 Rastreador vinculado: {fmt_identificacao_rastreador(cid_sel, imei_sel)}")
 
     cat_emp = (mapa_empresas.get(emp_nome, {})).get("categoria_servico") or "Vistoria"
     opcoes_serv = opcoes_por_categoria(cat_emp)
@@ -7237,7 +7297,7 @@ def modal_gerenciar_os_empresa(
         rotulo_sim="🗑️ Sim, excluir OS",
         cor_sim="red",
     ):
-        estornar_rastreador_os(os_id, os_sel.get("rastreador_imei"))
+        estornar_rastreador_os(os_id, cid_sel, imei_sel)
         supabase.table("vistorias").delete().eq("id", os_id).execute()
         limpar_cache_vistorias()
         st.session_state.pdfs_prontos.pop(os_id, None)
@@ -8182,7 +8242,6 @@ def tela_agenda():
                 render_html('<span class="cv-fer-expander-marker marker-hidden"></span>')
                 nf_desc_d = st.text_input(
                     "Motivo (feriado, ponto facultativo ou folga)",
-                    placeholder="Ex: Recesso, Feriado Municipal, Folga técnica",
                     key=f"nf_dia_desc_{data_ref_iso}_{ver_f_ref}",
                 )
                 nf_rec_d = st.checkbox(
@@ -8238,8 +8297,10 @@ def _render_card_os_concluida(
     prest_v = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
     emp_inline = html_empresa_inline(v["empresa_nome"], mapa_empresas)
     end_txt = f"<div class='cv-card-sub'>📍 {esc(v['endereco'])}</div>" if v.get("endereco") else ""
+    cid_v = (v.get("rastreador_codigo_id") or "").strip()
     imei_v = (v.get("rastreador_imei") or "").strip()
-    rast_sub_txt = f" • 📡 ID: <strong>{esc(imei_v)}</strong>" if imei_v else ""
+    ident_v = fmt_identificacao_rastreador(cid_v, imei_v) if (cid_v or imei_v) else ""
+    rast_sub_txt = f" • 📡 <strong>{esc(ident_v)}</strong>" if ident_v else ""
     uid = f"{prefixo}_{v['id']}"
 
     oferta_html = ""
@@ -8470,63 +8531,135 @@ def tela_ordem_servico():
 # =========================================================
 # TELA ESTOQUE DE RASTREADORES (ADM COMPLETO | PRESTADOR SOMENTE OS SEUS)
 # =========================================================
+def _cb_add_rast(ids_key: str, seq_key: str):
+    lista = list(st.session_state.get(ids_key) or [0])
+    nxt = int(st.session_state.get(seq_key, len(lista)))
+    lista.append(nxt)
+    st.session_state[ids_key] = lista
+    st.session_state[seq_key] = nxt + 1
+
+
+def _cb_rem_rast(ids_key: str, rid_item: int):
+    lista = [x for x in (st.session_state.get(ids_key) or [0]) if x != rid_item]
+    st.session_state[ids_key] = lista if lista else [0]
+
+
 @st.dialog("📡 Cadastrar Rastreador(es)")
 def modal_cadastrar_rastreador(empresas_instaladoras: list, existentes: list, nonce: int):
-    st.caption("Somente empresas de instalação/rastreamento aparecem como origem. Digite 1 ID/IMEI ou cole vários (um por linha).")
+    st.caption("Somente empresas de instalação/rastreamento aparecem como origem.")
     emp_origem = st.selectbox(
         "Empresa Proprietária / Origem",
         empresas_instaladoras,
         key=f"m_rast_orig_{nonce}",
     )
-    imeis_raw = st.text_area(
-        "ID / IMEI / Serial (um por linha para cadastrar vários de uma vez)",
-        height=92,
-        placeholder="Ex:\n864201045588123\n864201045588456",
-        key=f"m_rast_imeis_{nonce}",
+
+    r_ids_key = f"m_rast_rids_{nonce}"
+    r_seq_key = f"m_rast_rseq_{nonce}"
+    if r_ids_key not in st.session_state:
+        st.session_state[r_ids_key] = [0]
+    if r_seq_key not in st.session_state:
+        st.session_state[r_seq_key] = 1
+
+    r_ids = list(st.session_state[r_ids_key])
+    qtd_r = len(r_ids)
+
+    if qtd_r == 1:
+        rid_u = r_ids[0]
+        st.text_input("ID", key=f"m_rast_cid_{nonce}_{rid_u}")
+        st.text_input("IMEI", key=f"m_rast_imei_{nonce}_{rid_u}")
+        st.text_input("Modelo", key=f"m_rast_mod_{nonce}_{rid_u}")
+    else:
+        for idx_r, rid_u in enumerate(r_ids, start=1):
+            with st.container(border=True):
+                h_tit, h_rem = st.columns([4.2, 0.8])
+                with h_tit:
+                    render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+                    st.markdown(f"**Rastreador {idx_r}**")
+                with h_rem:
+                    st.button(
+                        "✖",
+                        key=f"m_rast_rem_{nonce}_{rid_u}",
+                        help=f"Remover Rastreador {idx_r}",
+                        on_click=_cb_rem_rast,
+                        args=(r_ids_key, rid_u),
+                        use_container_width=True,
+                    )
+                c_id, c_im, c_md = st.columns(3)
+                with c_id:
+                    st.text_input("ID", key=f"m_rast_cid_{nonce}_{rid_u}")
+                with c_im:
+                    st.text_input("IMEI", key=f"m_rast_imei_{nonce}_{rid_u}")
+                with c_md:
+                    st.text_input("Modelo", key=f"m_rast_mod_{nonce}_{rid_u}")
+
+    render_html('<span class="marker-lavender marker-hidden"></span>')
+    st.button(
+        "➕ Adicionar outro rastreador",
+        key=f"m_rast_add_{nonce}",
+        on_click=_cb_add_rast,
+        args=(r_ids_key, r_seq_key),
+        use_container_width=True,
     )
-    mod_padrao = "SAT-4G GPS" if "sat" in emp_origem.lower() else "4G GPS Tracker"
-    modelo = st.text_input("Modelo", value=mod_padrao, key=f"m_rast_mod_{nonce}_{emp_origem}").strip()
-    obs = st.text_input("Observação (opcional)", key=f"m_rast_obs_{nonce}").strip()
 
+    lbl_btn_save = (
+        f"💾 Salvar {qtd_r} Rastreadores no Estoque Central (AD)"
+        if qtd_r > 1
+        else "💾 Salvar no Estoque Central (AD)"
+    )
     render_html('<span class="marker-hero-cta marker-hidden"></span>')
-    if st.button("💾 Salvar no Estoque Central (AD)", key=f"m_rast_save_{nonce}", use_container_width=True):
-        tokens = [t.strip() for t in re.split(r"[\n,;]+", imeis_raw or "") if t.strip()]
-        unicos_lote = list(dict.fromkeys(tokens))
-        if not unicos_lote:
-            st.warning("Informe pelo menos um ID / IMEI.")
-            return
-
-        ja_existem = {str(r.get("imei") or "").strip().lower() for r in existentes}
-        novos = [x for x in unicos_lote if x.lower() not in ja_existem]
-        repetidos = [x for x in unicos_lote if x.lower() in ja_existem]
-
-        if not novos:
-            st.error("Todos os IDs/IMEIs informados já estão cadastrados no estoque.")
-            return
+    if st.button(lbl_btn_save, key=f"m_rast_save_{nonce}", use_container_width=True):
+        existentes_cids = {str(r.get("codigo_id") or "").strip().lower() for r in existentes if (r.get("codigo_id") or "").strip()}
+        existentes_imeis = {str(r.get("imei") or "").strip().lower() for r in existentes if (r.get("imei") or "").strip()}
+        vistos_cids = set()
+        vistos_imeis = set()
 
         agora_iso = datetime.now(timezone.utc).isoformat()
-        payload_lista = [
-            {
-                "imei": im,
-                "modelo": modelo or mod_padrao,
-                "empresa_origem": emp_origem,
-                "status": "Na Central",
-                "prestador_nome": None,
-                "data_cadastro": agora_iso,
-                "observacao": obs or None,
-            }
-            for im in novos
-        ]
+        payload_lista = []
+
+        for idx_r, rid_u in enumerate(r_ids, start=1):
+            cid_txt = (st.session_state.get(f"m_rast_cid_{nonce}_{rid_u}") or "").strip()
+            imei_txt = (st.session_state.get(f"m_rast_imei_{nonce}_{rid_u}") or "").strip()
+            mod_txt = (st.session_state.get(f"m_rast_mod_{nonce}_{rid_u}") or "").strip()
+            pref_err = f"Rastreador {idx_r}: " if qtd_r > 1 else ""
+
+            if not cid_txt and not imei_txt:
+                st.warning(f"{pref_err}Informe pelo menos o ID ou o IMEI.")
+                return
+            if cid_txt:
+                cid_low = cid_txt.lower()
+                if cid_low in existentes_cids or cid_low in vistos_cids:
+                    st.error(f"{pref_err}O ID '{cid_txt}' já está cadastrado ou duplicado.")
+                    return
+                vistos_cids.add(cid_low)
+            if imei_txt:
+                imei_low = imei_txt.lower()
+                if imei_low in existentes_imeis or imei_low in vistos_imeis:
+                    st.error(f"{pref_err}O IMEI '{imei_txt}' já está cadastrado ou duplicado.")
+                    return
+                vistos_imeis.add(imei_low)
+
+            payload_lista.append(
+                {
+                    "codigo_id": cid_txt or None,
+                    "imei": imei_txt or None,
+                    "modelo": mod_txt or None,
+                    "empresa_origem": emp_origem,
+                    "status": "Na Central",
+                    "prestador_nome": None,
+                    "data_cadastro": agora_iso,
+                    "observacao": None,
+                }
+            )
+
         try:
             supabase.table("vistorias_rastreadores").insert(payload_lista).execute()
             limpar_cache_rastreadores()
             st.session_state.est_filtro = "Na Central"
-            if len(novos) == 1:
-                st.session_state.aviso_sucesso = f"Rastreador {novos[0]} ({emp_origem}) cadastrado no Estoque Central!"
+            if len(payload_lista) == 1:
+                ident_u = fmt_identificacao_rastreador(payload_lista[0]["codigo_id"], payload_lista[0]["imei"])
+                st.session_state.aviso_sucesso = f"Rastreador ({ident_u}) — {emp_origem} cadastrado no Estoque Central!"
             else:
-                st.session_state.aviso_sucesso = f"{len(novos)} rastreadores ({emp_origem}) cadastrados no Estoque Central!"
-            if repetidos:
-                st.session_state.aviso_alerta = f"Ignorado(s) por já existir no estoque: {', '.join(repetidos[:6])}"
+                st.session_state.aviso_sucesso = f"{len(payload_lista)} rastreadores ({emp_origem}) cadastrados no Estoque Central!"
             st.rerun()
         except Exception as e:
             if "duplicate key" in str(e).lower():
@@ -8542,12 +8675,14 @@ def modal_transferir_rastreador(rast: dict, prestadores: list, nonce: int):
         st.warning("Nenhum prestador externo ativo cadastrado. Cadastre um técnico em **Empresas → 👷 Prestadores** primeiro.")
         return
 
+    ident_r = fmt_identificacao_rastreador(rast.get("codigo_id"), rast.get("imei"))
+    mod_txt = f" • Modelo: {esc(rast.get('modelo'))}" if (rast.get("modelo") or "").strip() else ""
     render_html(
         f"""
         <div class="cv-prest-summary-box">
-            <div style="font-size:0.95rem;font-weight:800;color:var(--text);">📡 ID: {esc(rast.get('imei'))}</div>
+            <div style="font-size:0.95rem;font-weight:800;color:var(--text);">📡 {esc(ident_r)}</div>
             <div style="font-size:0.80rem;color:var(--muted);margin-top:2px;">
-                Origem: <strong>{esc(rast.get('empresa_origem'))}</strong> • Modelo: {esc(rast.get('modelo') or '-')}
+                Origem: <strong>{esc(rast.get('empresa_origem'))}</strong>{mod_txt}
             </div>
         </div>
         """
@@ -8568,7 +8703,7 @@ def modal_transferir_rastreador(rast: dict, prestadores: list, nonce: int):
             ).eq("id", rast["id"]).execute()
             limpar_cache_rastreadores()
             st.session_state.est_filtro = "Com Prestador"
-            st.session_state.aviso_sucesso = f"Rastreador {rast['imei']} entregue para {prest_sel}!"
+            st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) entregue para {prest_sel}!"
             st.rerun()
         except Exception as e:
             st.error(f"Erro ao transferir rastreador: {e}")
@@ -8587,7 +8722,10 @@ def modal_transferir_lote_rastreadores(rasts_central: list, prestadores: list, n
     opcoes_p = [p["nome"].strip() for p in externos if (p.get("nome") or "").strip()]
     prest_sel = st.selectbox("Selecione o Prestador", opcoes_p, key=f"m_trl_prest_{nonce}")
 
-    mapa_op = {f"{r['imei']} • {r['empresa_origem']} ({r.get('modelo') or '-'})": r["id"] for r in rasts_central}
+    mapa_op = {
+        f"{fmt_identificacao_rastreador(r.get('codigo_id'), r.get('imei'), r.get('modelo'))} — {r.get('empresa_origem')}": r["id"]
+        for r in rasts_central
+    }
     escolhidos = st.multiselect(
         "Selecione os Rastreadores na Central",
         list(mapa_op.keys()),
@@ -8627,14 +8765,20 @@ def modal_editar_rastreador(rast: dict, empresas_instaladoras: list, prestadores
     if orig_atual and orig_atual not in op_orig:
         op_orig.append(orig_atual)
 
-    st.markdown(f"**📡 Rastreador ID: {rast.get('imei')}**")
+    ident_r = fmt_identificacao_rastreador(rast.get("codigo_id"), rast.get("imei"))
+    st.markdown(f"**📡 {ident_r}**")
     if st_atual == "Instalado":
         st.info(
             f"✅ Instalado na **OS #{rast.get('vistoria_id') or '-'}** • "
             f"Placa **{rast.get('placa_veiculo') or '-'}** ({rast.get('cliente_nome') or '-'}) em {fmt_data_br(rast.get('data_instalacao'))}."
         )
 
-    e_imei = st.text_input("ID / IMEI / Serial", value=rast.get("imei") or "", key=f"m_er_imei_{rid}_{nonce}").strip()
+    c_id, c_im = st.columns(2)
+    with c_id:
+        e_cid = st.text_input("ID", value=rast.get("codigo_id") or "", key=f"m_er_cid_{rid}_{nonce}").strip()
+    with c_im:
+        e_imei = st.text_input("IMEI", value=rast.get("imei") or "", key=f"m_er_imei_{rid}_{nonce}").strip()
+
     c1, c2 = st.columns(2)
     with c1:
         e_orig = st.selectbox("Empresa Origem", op_orig, index=op_orig.index(orig_atual), key=f"m_er_orig_{rid}_{nonce}")
@@ -8669,16 +8813,17 @@ def modal_editar_rastreador(rast: dict, empresas_instaladoras: list, prestadores
     with b1:
         render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
         if st.button("💾 Salvar", key=f"m_er_save_{rid}_{nonce}", type="primary", use_container_width=True):
-            if not e_imei:
-                st.warning("Informe o ID / IMEI.")
+            if not e_cid and not e_imei:
+                st.warning("Informe pelo menos o ID ou o IMEI.")
                 return
             if e_st == "Com Prestador" and not e_prest:
                 st.warning("Selecione um prestador.")
                 return
             upd = {
-                "imei": e_imei,
+                "codigo_id": e_cid or None,
+                "imei": e_imei or None,
                 "empresa_origem": e_orig,
-                "modelo": e_mod or "GPS Tracker",
+                "modelo": e_mod or None,
                 "status": e_st,
                 "prestador_nome": e_prest if e_st in ("Com Prestador", "Instalado") else None,
                 "observacao": e_obs or None,
@@ -8700,11 +8845,11 @@ def modal_editar_rastreador(rast: dict, empresas_instaladoras: list, prestadores
             try:
                 supabase.table("vistorias_rastreadores").update(upd).eq("id", rid).execute()
                 limpar_cache_rastreadores()
-                st.session_state.aviso_sucesso = f"Rastreador {e_imei} atualizado!"
+                st.session_state.aviso_sucesso = f"Rastreador ({fmt_identificacao_rastreador(e_cid, e_imei)}) atualizado!"
                 st.rerun()
             except Exception as e:
                 if "duplicate key" in str(e).lower():
-                    st.error("Já existe outro equipamento com esse ID / IMEI.")
+                    st.error("Já existe outro equipamento com esse IMEI.")
                 else:
                     st.error(f"Erro ao atualizar: {e}")
     with b2:
@@ -8719,7 +8864,7 @@ def modal_editar_rastreador(rast: dict, empresas_instaladoras: list, prestadores
 
     if render_caixa_confirmacao(
         conf_del_r,
-        f"⚠️ Excluir o rastreador {rast.get('imei')}?",
+        f"⚠️ Excluir o rastreador ({ident_r})?",
         "Ele será removido permanentemente do estoque.",
         rotulo_sim="🗑️ Sim, excluir",
         cor_sim="red",
@@ -8727,7 +8872,7 @@ def modal_editar_rastreador(rast: dict, empresas_instaladoras: list, prestadores
         try:
             supabase.table("vistorias_rastreadores").delete().eq("id", rid).execute()
             limpar_cache_rastreadores()
-            st.session_state.aviso_sucesso = f"Rastreador {rast.get('imei')} removido do estoque."
+            st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) removido do estoque."
             st.rerun()
         except Exception as e:
             st.error(f"Erro ao excluir rastreador: {e}")
@@ -8759,7 +8904,7 @@ def tela_estoque():
             <div class="cv-hero-purple">
                 <div class="cv-hero-label">📡 Meu Estoque de Rastreadores</div>
                 <div class="cv-hero-value">{len(comigo)} disponível(is)</div>
-                <div class="cv-hero-sub">Ao finalizar uma OS de Instalação, escolha o ID do rastreador para dar baixa automática.</div>
+                <div class="cv-hero-sub">Ao finalizar uma OS de Instalação, escolha o rastreador correspondente à empresa para dar baixa automática.</div>
                 <div class="cv-pill-row">
                     <span class="cv-pill-light">Comigo: {len(comigo)}</span>
                     <span class="cv-pill-green">✓ Instalados: {len(instalados_p)}</span>
@@ -8789,7 +8934,7 @@ def tela_estoque():
 
         termo_p = st.text_input(
             "Pesquisar estoque prestador",
-            placeholder="🔍 Pesquisar ID/IMEI, empresa ou placa...",
+            placeholder="🔍 Pesquisar ID, IMEI, modelo, empresa ou placa...",
             label_visibility="collapsed",
             key="busca_est_prest",
         ).strip()
@@ -8810,20 +8955,22 @@ def tela_estoque():
             orig = r.get("empresa_origem") or ""
             b_cls = "cv-badge-red" if "sat" in orig.lower() else "cv-badge-purple"
             badge_orig = html_badge_empresa(orig, mapa_empresas, b_cls)
+            ident_r = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"))
+            mod_p = f"Modelo: {esc(r.get('modelo'))} • " if (r.get("modelo") or "").strip() else ""
             if r.get("status") == "Instalado":
                 st_badge = f'<span class="cv-badge-green">✅ Instalado • OS #{r.get("vistoria_id") or "-"}</span>'
-                det = f"🚗 <strong>{esc(r.get('placa_veiculo') or '-')}</strong> ({esc(r.get('cliente_nome') or '-')}) • {fmt_data_br(r.get('data_instalacao'))}"
+                det = f"{mod_p}🚗 <strong>{esc(r.get('placa_veiculo') or '-')}</strong> ({esc(r.get('cliente_nome') or '-')}) • {fmt_data_br(r.get('data_instalacao'))}"
                 card_cls = "cv-card-green"
             else:
                 st_badge = '<span class="cv-badge-amber">📦 Disponível p/ Instalação</span>'
-                det = f"Modelo: {esc(r.get('modelo') or '-')} • Entregue em {fmt_data_br(r.get('data_transferencia'))}"
+                det = f"{mod_p}Entregue em {fmt_data_br(r.get('data_transferencia'))}"
                 card_cls = "cv-card-booked-red" if "sat" in orig.lower() else "cv-card-booked"
 
             render_html(
                 f"""
                 <div class="{card_cls}">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <span class="cv-card-title">📡 ID: {esc(r.get('imei'))}</span>
+                        <span class="cv-card-title">📡 {esc(ident_r)}</span>
                         <div style="display:flex;gap:5px;flex-wrap:wrap;">{badge_orig}{st_badge}</div>
                     </div>
                     <div class="cv-card-sub">{det}</div>
@@ -8842,7 +8989,6 @@ def tela_estoque():
     c_inst = [r for r in equipamentos_todos if r.get("status") == "Instalado"]
     c_def = [r for r in equipamentos_todos if r.get("status") == "Defeito"]
 
-    # Contagem rápida disponível por empresa de origem (Central + Prestadores)
     disp_por_orig = {}
     for r in c_central + c_prest:
         orig_k = (r.get("empresa_origem") or "Outros").strip()
@@ -8851,7 +8997,7 @@ def tela_estoque():
     sub_hero_est = (
         f"Disponíveis p/ instalação ({len(c_central) + len(c_prest)}): {resumo_orig_txt}"
         if resumo_orig_txt
-        else "Cadastre os IDs/IMEIs da AD Rastreamento ou SAT Company para controlar o estoque."
+        else "Cadastre os rastreadores da AD Rastreamento ou SAT Company para controlar o estoque."
     )
 
     pill_def = f'<span class="cv-badge-danger">⚠️ Defeito: {len(c_def)}</span>' if c_def else ""
@@ -8889,7 +9035,7 @@ def tela_estoque():
 
     termo_est = st.text_input(
         "Pesquisar estoque",
-        placeholder="🔍 Pesquisar ID/IMEI, empresa, prestador, placa ou cliente...",
+        placeholder="🔍 Pesquisar ID, IMEI, modelo, empresa, prestador ou placa...",
         label_visibility="collapsed",
         key="busca_est_adm",
     ).strip()
@@ -8931,7 +9077,6 @@ def tela_estoque():
         }
         lista_exibir = mapa_listas[st.session_state.est_filtro]
 
-        # Filtro rápido por Origem ou Prestador quando houver mais de 1 opção na aba
         origs_presentes = sorted({(r.get("empresa_origem") or "").strip() for r in lista_exibir if (r.get("empresa_origem") or "").strip()})
         if st.session_state.est_filtro == "Com Prestador":
             prests_presentes = sorted({(r.get("prestador_nome") or "").strip() for r in lista_exibir if (r.get("prestador_nome") or "").strip()})
@@ -8960,31 +9105,33 @@ def tela_estoque():
         eh_sat = "sat" in orig.lower()
         badge_orig = html_badge_empresa(orig, mapa_empresas, "cv-badge-red" if eh_sat else "cv-badge-purple")
         st_r = r.get("status") or "Na Central"
+        ident_r = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"))
+        mod_txt = f"Modelo: {esc(r.get('modelo'))} • " if (r.get("modelo") or "").strip() else ""
         obs_r = (r.get("observacao") or "").strip()
         obs_html = f'<div class="cv-card-sub">📝 {esc(obs_r)}</div>' if obs_r else ""
 
         if st_r == "Na Central":
             st_badge = '<span class="cv-badge-green">🟢 Na Central (AD)</span>'
-            det = f"Modelo: {esc(r.get('modelo') or '-')} • Cadastrado em {fmt_data_br(r.get('data_cadastro'))}"
+            det = f"{mod_txt}Cadastrado em {fmt_data_br(r.get('data_cadastro'))}"
             card_cls = "cv-card-booked-red" if eh_sat else "cv-card-booked"
             title_cls, sub_cls = "cv-card-title", "cv-card-sub"
         elif st_r == "Com Prestador":
             st_badge = f'<span class="cv-badge-amber">👷 Com {esc(r.get("prestador_nome") or "-")}</span>'
-            det = f"Modelo: {esc(r.get('modelo') or '-')} • Entregue em {fmt_data_br(r.get('data_transferencia'))}"
+            det = f"{mod_txt}Entregue em {fmt_data_br(r.get('data_transferencia'))}"
             card_cls = "cv-card-pre"
             title_cls, sub_cls = "cv-card-title", "cv-card-sub"
         elif st_r == "Instalado":
             prest_i = f" • 👷 {esc(r.get('prestador_nome'))}" if (r.get("prestador_nome") or "").strip() else ""
             st_badge = f'<span class="cv-badge-green">✅ Instalado • OS #{r.get("vistoria_id") or "-"}</span>'
             det = (
-                f"🚗 <strong>{esc(r.get('placa_veiculo') or '-')}</strong> ({esc(r.get('cliente_nome') or '-')})"
+                f"{mod_txt}🚗 <strong>{esc(r.get('placa_veiculo') or '-')}</strong> ({esc(r.get('cliente_nome') or '-')})"
                 f"{prest_i} • {fmt_data_br(r.get('data_instalacao'))}"
             )
             card_cls = "cv-card-green"
             title_cls, sub_cls = "cv-card-green-title", "cv-card-green-sub"
         else:
             st_badge = '<span class="cv-badge-danger">⚠️ Com Defeito</span>'
-            det = f"Modelo: {esc(r.get('modelo') or '-')} • Cadastrado em {fmt_data_br(r.get('data_cadastro'))}"
+            det = f"{mod_txt}Cadastrado em {fmt_data_br(r.get('data_cadastro'))}"
             card_cls = "cv-card-late"
             title_cls, sub_cls = "cv-card-late-title", "cv-card-late-sub"
 
@@ -8992,7 +9139,7 @@ def tela_estoque():
             f"""
             <div class="{card_cls}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span class="{title_cls}">📡 ID: {esc(r.get('imei'))}</span>
+                    <span class="{title_cls}">📡 {esc(ident_r)}</span>
                     <div style="display:flex;gap:5px;flex-wrap:wrap;">{badge_orig}{st_badge}</div>
                 </div>
                 <div class="{sub_cls}">{det}</div>
@@ -9020,7 +9167,7 @@ def tela_estoque():
                             {"status": "Na Central", "prestador_nome": None, "data_transferencia": None}
                         ).eq("id", rid).execute()
                         limpar_cache_rastreadores()
-                        st.session_state.aviso_sucesso = f"Rastreador {r['imei']} devolvido para a Central (AD)!"
+                        st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) devolvido para a Central (AD)!"
                         st.rerun()
                     except Exception as e:
                         st.error(f"Erro ao devolver rastreador: {e}")
@@ -9038,7 +9185,7 @@ def tela_estoque():
                             {"status": "Na Central", "prestador_nome": None}
                         ).eq("id", rid).execute()
                         limpar_cache_rastreadores()
-                        st.session_state.aviso_sucesso = f"Rastreador {r['imei']} retornou à Central!"
+                        st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) retornou à Central!"
                         st.rerun()
                     except Exception as e:
                         st.error(f"Erro ao atualizar: {e}")
