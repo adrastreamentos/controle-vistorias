@@ -6434,6 +6434,26 @@ def _autenticar_prestador(usuario_dig: str, senha_dig: str):
     return None, "Usuário ou senha inválidos. Verifique e tente novamente."
 
 
+@st.cache_data(show_spinner=False)
+def _carregar_logo_ad_login() -> str:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    for nome_arq in ("logo_ad.png", "logo_ad.webp", "logo_ad.jpg", "logo_ad.jpeg"):
+        caminho = os.path.join(base_dir, nome_arq)
+        if os.path.exists(caminho):
+            try:
+                with open(caminho, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("utf-8")
+                mime = (
+                    "image/png"
+                    if nome_arq.endswith(".png")
+                    else ("image/webp" if nome_arq.endswith(".webp") else "image/jpeg")
+                )
+                return f"data:{mime};base64,{b64}"
+            except Exception:
+                return ""
+    return ""
+
+
 def tela_login():
     t1, t2 = st.columns([5, 0.7])
     with t1:
@@ -6441,11 +6461,24 @@ def tela_login():
     with t2:
         botao_alternar_tema("login")
 
+    logo_src = _carregar_logo_ad_login()
+    if logo_src:
+        icone_html = (
+            f'<div style="margin-bottom:6px;">'
+            f'<img src="{logo_src}" alt="AD Rastreamento Veicular" '
+            f'style="width:132px;max-width:55%;height:auto;display:inline-block;'
+            f'filter:drop-shadow(0 6px 14px rgba(72, 12, 114, 0.28));" />'
+            f'</div>'
+        )
+    else:
+        icone_html = '<div class="login-icon">🚗</div>'
+
     render_html(
-        """
+        f"""
         <div class="login-box">
-            <div class="login-icon">🚗</div>
-            <h1 class="login-title">Controle de Vistorias</h1>
+            {icone_html}
+            <h1 class="login-title" style="font-size:1.45rem;margin:4px 0 2px 0;">AD Rastreamento Veicular</h1>
+            <div style="font-size:0.95rem;font-weight:700;color:var(--muted);margin-bottom:8px;">Controle de Vistorias</div>
             <div class="login-sub-title">Acesso / Login</div>
             <div class="login-sub">Entre com seu usuário de Administrador ou Prestador</div>
         </div>
@@ -6497,8 +6530,7 @@ def tela_login():
                     else:
                         st.error(erro_p)
 
-        render_html("<p style='text-align:center;color:var(--muted);font-size:0.8rem;margin-top:16px;'>Vistorias Pro • AD Vistoria</p>")
-
+        render_html("<p style='text-align:center;color:var(--muted);font-size:0.8rem;margin-top:16px;'>Vistorias Pro • AD Rastreamento Veicular</p>")
 
 # =========================================================
 # MONITORAMENTO DE MEMÓRIA (SUPABASE) + BACKUP E LIMPEZA (ADM)
