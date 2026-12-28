@@ -11374,7 +11374,70 @@ def tela_assistente_ia():
 # =========================================================
 # BARRA SUPERIOR E BARRA INFERIOR FIXA (ADM: 7 | PRESTADOR: 4)
 # =========================================================
+# =========================================================
+# BARRA SUPERIOR E MENU DE ABAS NO TOPO (LIVRE DO SELO)
+# =========================================================
 def render_barra_inferior():
+    render_html(
+        """
+        <style>
+        div[data-testid="stElementContainer"]:has(.cv-top-nav-marker),
+        div.element-container:has(.cv-top-nav-marker) {
+            display: none !important;
+            height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: stretch !important;
+            gap: 4px !important;
+            background: var(--surface-grad) !important;
+            border: 1px solid var(--border) !important;
+            border-radius: 16px !important;
+            padding: 5px 4px !important;
+            margin: 4px 0 10px 0 !important;
+            box-shadow: var(--shadow) !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) > div[data-testid="column"] {
+            flex: 1 1 0% !important;
+            min-width: 0 !important;
+            width: 0 !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) button {
+            min-height: 44px !important;
+            height: auto !important;
+            padding: 4px 1px !important;
+            border-radius: 12px !important;
+            line-height: 1.15 !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) button[kind="secondary"],
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) button[data-testid="stBaseButton-secondary"] {
+            background: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            color: var(--text) !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) button p {
+            font-size: 0.68rem !important;
+            font-weight: 700 !important;
+            white-space: pre-line !important;
+            margin: 0 !important;
+            line-height: 1.15 !important;
+        }
+        @media (max-width: 640px) {
+            div[data-testid="stHorizontalBlock"]:has(.cv-top-nav-marker) button p {
+                font-size: 0.56rem !important;
+                letter-spacing: -0.25px !important;
+            }
+        }
+        </style>
+        """
+    )
+
     if eh_modo_prestador():
         abas = [
             ("Agenda", "📅  \nAgenda"),
@@ -11396,8 +11459,13 @@ def render_barra_inferior():
     for idx, (col, (chave, rotulo)) in enumerate(zip(cols_nav, abas)):
         with col:
             if idx == 0:
-                render_html('<span class="cv-bottom-nav-marker marker-hidden"></span>')
-            if st.button(rotulo, key=f"nav_{chave}", type="primary" if st.session_state.pagina == chave else "secondary", use_container_width=True):
+                render_html('<span class="cv-top-nav-marker marker-hidden"></span>')
+            if st.button(
+                rotulo,
+                key=f"nav_{chave}",
+                type="primary" if st.session_state.pagina == chave else "secondary",
+                use_container_width=True,
+            ):
                 st.session_state.pagina = chave
                 fechar_paineis_abertos()
                 st.rerun()
@@ -11432,6 +11500,8 @@ def main():
             encerrar_sessao()
             st.rerun()
 
+    render_barra_inferior()
+
     if not modo_prest:
         render_alerta_armazenamento_90()
 
@@ -11450,7 +11520,7 @@ def main():
     elif st.session_state.pagina == "Perfil":
         tela_perfil()
 
-    render_barra_inferior()
+    render_html('<div style="height:76px;"></div>')
 
 
 if __name__ == "__main__":
