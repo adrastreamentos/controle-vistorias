@@ -11271,16 +11271,13 @@ def _transcrever_audio_gemini(audio_bytes: bytes, mime_type: str = "audio/wav") 
 
 
 def tela_assistente_ia():
-    import hashlib
-
     mostrar_aviso_pendente()
 
     st.session_state.setdefault("ia_mensagens", [])
     st.session_state.setdefault("ia_acao_pendente", None)
     st.session_state.setdefault("ia_audio_key", 0)
-    st.session_state.setdefault("ia_ultimo_audio_hash", "")
 
-    c_tit, c_lmp = st.columns([4.0, 1.0])
+    c_tit, c_lmp = st.columns([3.2, 1.3])
     with c_tit:
         render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
         render_html('<div class="cv-day-summary-slim" style="margin:0;">✨ Assistente Inteligente AD</div>')
@@ -11293,7 +11290,6 @@ def tela_assistente_ia():
         ):
             st.session_state.ia_mensagens = []
             st.session_state.ia_acao_pendente = None
-            st.session_state.ia_ultimo_audio_hash = ""
             st.session_state.ia_audio_key += 1
             st.rerun()
 
@@ -11326,6 +11322,12 @@ def tela_assistente_ia():
             box-shadow: var(--shadow);
             white-space: pre-wrap;
         }
+        .ia-voz-label {
+            font-size: 0.80rem;
+            font-weight: 700;
+            color: var(--muted);
+            margin: 2px 0 4px 2px;
+        }
         </style>
         """
     )
@@ -11336,10 +11338,8 @@ def tela_assistente_ia():
             <div class="cv-card">
                 <div class="cv-card-title">Fale ou digite sobre a agenda, OS ou estoque</div>
                 <div class="cv-card-sub">
-                    Toque no microfone abaixo para falar ou digite seu comando: consultar horários livres,
-                    agendar vistorias/instalações, editar, reagendar, transferir para prestador,
-                    marcar como frustrada, cancelar ou finalizar OS.<br>
-                    Toda alteração pede sua confirmação antes de gravar no banco.
+                    Toque no microfone abaixo para gravar, pare para ouvir/pausar e toque em <strong>➤</strong> para enviar.<br>
+                    Toda alteração no sistema pede sua confirmação antes de gravar no banco.
                 </div>
             </div>
             """
@@ -11407,37 +11407,49 @@ def tela_assistente_ia():
 
     render_html('<div class="cv-card-sep"></div>')
 
-    # Entrada por VOZ (microfone nativo do Streamlit)
+    # Entrada por VOZ: grava, para (permite ouvir/pausar ou apagar) e só envia ao tocar em ➤
     prompt_voz = ""
     if hasattr(st, "audio_input"):
-        audio_gravado = st.audio_input(
-            "🎤 Falar comando (toque no microfone para gravar e parar)",
-            key=f"ia_audio_{st.session_state.ia_audio_key}",
-        )
-        if audio_gravado is not None:
+        render_html('<div class="ia-voz-label">🎤 Falar comando (grave, pare para revisar e toque em ➤ para enviar)</div>')
+        ca_mic, ca_env = st.columns([4.0, 1.0])
+        with ca_mic:
+            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+            audio_gravado = st.audio_input(
+                "Falar comando",
+                label_visibility="collapsed",
+                key=f"ia_audio_{st.session_state.ia_audio_key}",
+            )
+        with ca_env:
+            enviar_audio = st.button(
+                "➤",
+                key="btn_ia_enviar_audio",
+                type="primary",
+                disabled=(audio_gravado is None),
+                help="Enviar áudio gravado",
+                use_container_width=True,
+            )
+
+        if enviar_audio and audio_gravado is not None:
             audio_bytes = audio_gravado.getvalue()
             if audio_bytes:
-                h_audio = hashlib.md5(audio_bytes).hexdigest()
-                if h_audio != st.session_state.ia_ultimo_audio_hash:
-                    st.session_state.ia_ultimo_audio_hash = h_audio
-                    mime_audio = getattr(audio_gravado, "type", None) or "audio/wav"
-                    with st.spinner("🎤 Ouvindo e transcrevendo seu comando..."):
-                        txt_voz, err_voz = _transcrever_audio_gemini(audio_bytes, mime_audio)
-                    st.session_state.ia_audio_key += 1
-                    if err_voz:
-                        st.session_state.aviso_alerta = f"Não consegui transcrever o áudio: {err_voz}"
-                        st.rerun()
-                    elif not txt_voz.strip():
-                        st.session_state.aviso_alerta = "Não consegui ouvir nenhuma fala no áudio. Tente gravar novamente."
-                        st.rerun()
-                    else:
-                        prompt_voz = txt_voz.strip()
+                mime_audio = getattr(audio_gravado, "type", None) or "audio/wav"
+                with st.spinner("🎤 Ouvindo e transcrevendo seu comando..."):
+                    txt_voz, err_voz = _transcrever_audio_gemini(audio_bytes, mime_audio)
+                st.session_state.ia_audio_key += 1
+                if err_voz:
+                    st.session_state.aviso_alerta = f"Não consegui transcrever o áudio: {err_voz}"
+                    st.rerun()
+                elif not txt_voz.strip():
+                    st.session_state.aviso_alerta = "Não consegui ouvir nenhuma fala no áudio. Tente gravar novamente."
+                    st.rerun()
+                else:
+                    prompt_voz = txt_voz.strip()
     else:
         st.caption("ℹ️ Para ativar o microfone, confirme que o `requirements.txt` não fixa uma versão antiga do `streamlit`.")
 
     # Entrada por TEXTO
     with st.form("form_ia_chat", clear_on_submit=True):
-        ci_txt, ci_btn = st.columns([4.1, 1.0])
+        ci_txt, ci_btn = st.columns([4.0, 1.0])
         with ci_txt:
             render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
             cmd_digitado = st.text_input(
@@ -11447,7 +11459,7 @@ def tela_assistente_ia():
                 key="ia_input_cmd",
             )
         with ci_btn:
-            enviou = st.form_submit_button("Enviar ➤", type="primary", use_container_width=True)
+            enviou = st.form_submit_button("➤", type="primary", use_container_width=True)
 
     prompt_fila = st.session_state.pop("ia_prompt_rapido", "")
     veio_de_voz = bool(prompt_voz)
@@ -11468,7 +11480,6 @@ def tela_assistente_ia():
             resposta_bot = _chamar_assistente_gemini(prompt_final, hist_ant, ctx)
         st.session_state.ia_mensagens.append({"role": "assistant", "text": resposta_bot})
         st.rerun()
-
 # =========================================================
 # BARRA SUPERIOR E BARRA INFERIOR FIXA (ADM: 7 | PRESTADOR: 4)
 # =========================================================
