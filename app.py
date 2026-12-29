@@ -11089,18 +11089,30 @@ def _executar_acao_ia(acao: dict) -> tuple:
         return False, f"Erro ao executar ação: {e}"
 
 
-def _chamar_assistente_gemini(prompt_usuario: str, historico_msgs: list, ctx: dict) -> str:
+@st.cache_resource(show_spinner=False)
+def _obter_cliente_gemini(api_key: str):
+    from google import genai
+    return genai.Client(api_key=api_key)
+
+
+def _chamar_assistente_gemini(
+    prompt_usuario: str,
+    historico_msgs: list,
+    ctx: dict,
+    audio_bytes: bytes = None,
+    audio_mime: str = "audio/wav",
+) -> str:
     api_key = str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
     if not api_key:
         return "⚠️ Configure `GEMINI_API_KEY` nos Secrets do Streamlit Cloud antes de usar o Assistente IA."
 
     try:
-        from google import genai
         from google.genai import types
+        client = _obter_cliente_gemini(api_key)
     except ImportError:
-        return "⚠️ A biblioteca `google-genai` ainda não está instalada. Adicione `google-genai` ao `requirements.txt` no GitHub."
+        return "⚠️ A biblioteca `google-genai` não está instalada no `requirements.txt`."
 
-    modelo_cfg = str(st.secrets.get("GEMINI_MODEL", "gemini-4-hydrogen") or "gemini-4-hydrogen").strip()
+    modelo_cfg = str(st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash").strip()
     modelos_tentar = [modelo_cfg]
     if "gemini-2.5-flash" not in modelos_tentar:
         modelos_tentar.append("gemini-2.5-flash")
@@ -11114,56 +11126,76 @@ def _chamar_assistente_gemini(prompt_usuario: str, historico_msgs: list, ctx: di
     lista_prest_txt = ", ".join(listar_nomes_prestadores(ctx["prestadores"]))
 
     system_prompt = (
-        "Você é o Assistente Inteligente do aplicativo Controle de Vistorias da AD Rastreamento Veicular. "
-        "Responda sempre em português do Brasil, de forma direta, objetiva e clara.\n"
-        f"Data/hora atual no Brasil: {DIAS_SEMANA_COMPLETO[agora.weekday()]}, {agora.strftime('%d/%m/%Y %H:%M')} (ISO: {agora.date().isoformat()}).\n"
-        f"Empresas cadastradas: {lista_emp_txt or 'nenhuma'}.\n"
+        "Você é o Assistente do Controle de Vistorias da AD Rastreamento Veicular. "
+        "Responda em português do Brasil, de forma muito breve e direta.\n"
+        f"Hoje no Brasil: {DIAS_SEMANA_COMPLETO[agora.weekday()]}, {agora.strftime('%d/%m/%Y %H:%M')} (ISO: {agora.date().isoformat()}).\n"
+        f"Empresas: {lista_emp_txt or 'nenhuma'}.\n"
         f"Prestadores ativos: {lista_prest_txt}.\n"
-        "Regras operacionais:\n"
-        "- Expediente de segunda a sábado, blocos de 1h30 (padrão 07:00 às 16:00, extras após 16:00 até 22:00).\n"
-        "- Almoço bloqueado das 11:30 às 13:00. Domingos e feriados fechados são bloqueados.\n"
-        "- Rastreadores são travados por empresa (ex.: OS da SAT Company usa apenas rastreador da SAT Company).\n"
-        "- Sempre consulte o banco usando as ferramentas de busca antes de dizer se um horário está livre ou citar um ID.\n"
-        "- Para agendar, editar, reagendar, transferir, cancelar, frustrar, finalizar, reabrir OS ou transferir rastreador, chame sempre a ferramenta 'propor_*' correspondente.\n"
-        "- Nunca diga que uma gravação ou alteração já foi concluída; diga que preparou os dados no card de confirmação abaixo para o usuário clicar em Confirmar.\n"
-        "- Se faltar algum dado obrigatório para agendar (empresa, cliente, veículo, placa, data ou horário), pergunte brevemente o que falta."
+        "Regras:\n"
+        "- Seg a sáb, blocos de 1h30 (07:00-16:00 padrão; extras 16:00-22:00). Almoço 11:30-13:00, domingos e feriados bloqueados.\n"
+        "- Rastreadores são travados por empresa.\n"
+        "- Consulte o banco com as ferramentas antes de afirmar horários ou IDs.\n"
+        "- Para alterar, agendar, cancelar, frustrar, finalizar ou transferir, chame sempre a ferramenta 'propor_*' e peça para o usuário confirmar no card abaixo.\n"
+        "- Se receber áudio, comece a resposta com uma linha curta '🎤 Entendi: ...' e em seguida dê o resultado."
     )
 
     contents = []
-    for m in historico_msgs[-10:]:
+    for m in historico_msgs[-6:]:
         role = "model" if m.get("role") == "assistant" else "user"
         txt = str(m.get("text") or "").strip()
         if txt:
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt_usuario)]))
 
-    client = genai.Client(api_key=api_key)
-    config = types.GenerateContentConfig(
-        system_instruction=system_prompt,
-        tools=ferramentas,
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        temperature=0.2,
-    )
+    if audio_bytes:
+        partes_user = [
+            types.Part.from_text(
+                text="Ouça o comando de voz em português do Brasil, use as ferramentas se precisar e responda de forma direta."
+            ),
+            types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime or "audio/wav"),
+        ]
+    else:
+        partes_user = [types.Part.from_text(text=prompt_usuario)]
+    contents.append(types.Content(role="user", parts=partes_user))
+
+    def _montar_config(mod_nome: str, usar_thinking: bool = True):
+        kw = {
+            "system_instruction": system_prompt,
+            "tools": ferramentas,
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+            "temperature": 0.1,
+        }
+        if usar_thinking:
+            try:
+                if "2.5" in mod_nome.lower():
+                    kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                else:
+                    kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+            except Exception:
+                pass
+        return types.GenerateContentConfig(**kw)
 
     def _gerar(contents_atuais):
         ultimo_erro = None
         for mod in modelos_tentar:
-            try:
-                return client.models.generate_content(
-                    model=mod,
-                    contents=contents_atuais,
-                    config=config,
-                )
-            except Exception as err:
-                ultimo_erro = err
-                err_low = str(err).lower()
-                if ("not found" in err_low or "404" in err_low or "not supported" in err_low) and mod != modelos_tentar[-1]:
-                    continue
-                raise err
+            for tentar_thinking in (True, False):
+                try:
+                    return client.models.generate_content(
+                        model=mod,
+                        contents=contents_atuais,
+                        config=_montar_config(mod, usar_thinking=tentar_thinking),
+                    )
+                except Exception as err:
+                    ultimo_erro = err
+                    err_low = str(err).lower()
+                    if tentar_thinking and ("thinking" in err_low or "400" in err_low or "invalid" in err_low):
+                        continue
+                    if ("not found" in err_low or "404" in err_low or "not supported" in err_low) and mod != modelos_tentar[-1]:
+                        break
+                    raise err
         raise ultimo_erro
 
     try:
-        for _ in range(5):
+        for _ in range(4):
             resp = _gerar(contents)
             chamadas = list(resp.function_calls or [])
             if not chamadas:
@@ -11205,69 +11237,8 @@ def _chamar_assistente_gemini(prompt_usuario: str, historico_msgs: list, ctx: di
         return f"⚠️ Não consegui falar com o Assistente IA agora: {e}"
 
     if st.session_state.get("ia_acao_pendente"):
-        return "Preparei a ação abaixo. Confira os dados e toque em **Confirmar** para salvar ou **Cancelar**."
-    return "Concluí a consulta, mas não consegui montar o texto da resposta. Tente perguntar novamente."
-
-
-def _transcrever_audio_gemini(audio_bytes: bytes, mime_type: str = "audio/wav") -> tuple:
-    api_key = str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
-    if not api_key:
-        return "", "Configure `GEMINI_API_KEY` nos Secrets do Streamlit Cloud."
-
-    try:
-        from google import genai
-        from google.genai import types
-    except ImportError:
-        return "", "A biblioteca `google-genai` não está instalada no `requirements.txt`."
-
-    modelo_cfg = str(st.secrets.get("GEMINI_MODEL", "gemini-4-hydrogen") or "gemini-4-hydrogen").strip()
-    modelos_tentar = [modelo_cfg]
-    if "gemini-2.5-flash" not in modelos_tentar:
-        modelos_tentar.append("gemini-2.5-flash")
-
-    prompt_transcricao = (
-        "Transcreva exatamente o que foi falado neste áudio em português do Brasil.\n"
-        "Contexto: aplicativo de controle de vistorias e rastreamento veicular "
-        "(AD Rastreamento, Stylus, ABG, SAT Company, Suhai, Ituran, placas de veículos, horários, clientes e OS).\n"
-        "Retorne APENAS o texto transcrito, sem comentários, sem aspas e sem responder ao comando. "
-        "Se não houver fala audível, retorne vazio."
-    )
-
-    client = genai.Client(api_key=api_key)
-    conteudo = types.Content(
-        role="user",
-        parts=[
-            types.Part.from_text(text=prompt_transcricao),
-            types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/wav"),
-        ],
-    )
-    config = types.GenerateContentConfig(temperature=0.0)
-
-    ultimo_erro = None
-    for mod in modelos_tentar:
-        try:
-            resp = client.models.generate_content(
-                model=mod,
-                contents=[conteudo],
-                config=config,
-            )
-            texto = ""
-            if resp.candidates and resp.candidates[0].content and resp.candidates[0].content.parts:
-                textos = [
-                    p.text for p in resp.candidates[0].content.parts
-                    if getattr(p, "text", None) and not getattr(p, "thought", False)
-                ]
-                texto = "\n".join(textos).strip()
-            if not texto:
-                texto = (resp.text or "").strip()
-            return texto, ""
-        except Exception as err:
-            ultimo_erro = err
-            err_low = str(err).lower()
-            if ("not found" in err_low or "404" in err_low or "not supported" in err_low) and mod != modelos_tentar[-1]:
-                continue
-            return "", str(err)
-    return "", str(ultimo_erro or "Erro ao transcrever o áudio.")
+        return "Preparei a ação abaixo. Confira os dados e toque em **Confirmar** ou **Cancelar**."
+    return "Concluí a consulta, mas não consegui montar a resposta. Tente novamente."
 
 
 def tela_assistente_ia():
@@ -11338,8 +11309,8 @@ def tela_assistente_ia():
             <div class="cv-card">
                 <div class="cv-card-title">Fale ou digite sobre a agenda, OS ou estoque</div>
                 <div class="cv-card-sub">
-                    Toque no microfone abaixo para gravar, pare para ouvir/pausar e toque em <strong>➤</strong> para enviar.<br>
-                    Toda alteração no sistema pede sua confirmação antes de gravar no banco.
+                    Grave no microfone, pare para ouvir/pausar e toque em <strong>➤</strong> para enviar.<br>
+                    Toda alteração pede sua confirmação antes de gravar no banco.
                 </div>
             </div>
             """
@@ -11407,10 +11378,10 @@ def tela_assistente_ia():
 
     render_html('<div class="cv-card-sep"></div>')
 
-    # Entrada por VOZ: grava, para (permite ouvir/pausar ou apagar) e só envia ao tocar em ➤
-    prompt_voz = ""
+    audio_para_enviar = None
+    audio_mime_enviar = "audio/wav"
     if hasattr(st, "audio_input"):
-        render_html('<div class="ia-voz-label">🎤 Falar comando (grave, pare para revisar e toque em ➤ para enviar)</div>')
+        render_html('<div class="ia-voz-label">🎤 Falar comando (grave, pare e toque em ➤ para enviar)</div>')
         ca_mic, ca_env = st.columns([4.0, 1.0])
         with ca_mic:
             render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
@@ -11430,24 +11401,10 @@ def tela_assistente_ia():
             )
 
         if enviar_audio and audio_gravado is not None:
-            audio_bytes = audio_gravado.getvalue()
-            if audio_bytes:
-                mime_audio = getattr(audio_gravado, "type", None) or "audio/wav"
-                with st.spinner("🎤 Ouvindo e transcrevendo seu comando..."):
-                    txt_voz, err_voz = _transcrever_audio_gemini(audio_bytes, mime_audio)
-                st.session_state.ia_audio_key += 1
-                if err_voz:
-                    st.session_state.aviso_alerta = f"Não consegui transcrever o áudio: {err_voz}"
-                    st.rerun()
-                elif not txt_voz.strip():
-                    st.session_state.aviso_alerta = "Não consegui ouvir nenhuma fala no áudio. Tente gravar novamente."
-                    st.rerun()
-                else:
-                    prompt_voz = txt_voz.strip()
-    else:
-        st.caption("ℹ️ Para ativar o microfone, confirme que o `requirements.txt` não fixa uma versão antiga do `streamlit`.")
+            audio_para_enviar = audio_gravado.getvalue()
+            audio_mime_enviar = getattr(audio_gravado, "type", None) or "audio/wav"
+            st.session_state.ia_audio_key += 1
 
-    # Entrada por TEXTO
     with st.form("form_ia_chat", clear_on_submit=True):
         ci_txt, ci_btn = st.columns([4.0, 1.0])
         with ci_txt:
@@ -11462,13 +11419,13 @@ def tela_assistente_ia():
             enviou = st.form_submit_button("➤", type="primary", use_container_width=True)
 
     prompt_fila = st.session_state.pop("ia_prompt_rapido", "")
-    veio_de_voz = bool(prompt_voz)
-    prompt_final = (prompt_voz or prompt_fila or (cmd_digitado if enviou else "")).strip()
+    prompt_final = (prompt_fila or (cmd_digitado if enviou else "")).strip()
 
-    if prompt_final:
+    if audio_para_enviar or prompt_final:
         hist_ant = list(st.session_state.ia_mensagens)
-        texto_balao = f"🎤 {prompt_final}" if veio_de_voz else prompt_final
-        st.session_state.ia_mensagens.append({"role": "user", "text": texto_balao})
+        st.session_state.ia_mensagens.append(
+            {"role": "user", "text": "🎤 Comando de voz enviado" if audio_para_enviar else prompt_final}
+        )
         empresas = carregar_empresas()
         ctx = {
             "empresas": empresas,
@@ -11476,8 +11433,14 @@ def tela_assistente_ia():
             "prestadores": carregar_prestadores(),
             "feriados": carregar_feriados(),
         }
-        with st.spinner("Consultando e preparando resposta..."):
-            resposta_bot = _chamar_assistente_gemini(prompt_final, hist_ant, ctx)
+        with st.spinner("Processando..."):
+            resposta_bot = _chamar_assistente_gemini(
+                prompt_final,
+                hist_ant,
+                ctx,
+                audio_bytes=audio_para_enviar,
+                audio_mime=audio_mime_enviar,
+            )
         st.session_state.ia_mensagens.append({"role": "assistant", "text": resposta_bot})
         st.rerun()
 # =========================================================
