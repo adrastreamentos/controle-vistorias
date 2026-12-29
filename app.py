@@ -11420,6 +11420,99 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         })
         return {"enfileirado": True, "total_na_fila": qtd}
 
+    def preparar_whatsapp_cliente(
+        agendamento_id: int = 0,
+        tipo_aviso: str = "personalizado",
+        minutos: int = 0,
+        mensagem_personalizada: str = "",
+        telefone: str = "",
+        nome_destinatario: str = "",
+    ) -> dict:
+        """Prepara botão de 1 toque no WhatsApp para cliente (ou prestador) sem alterar o banco.
+        tipo_aviso: 'confirmar', 'chegando', 'atraso' ou 'personalizado'. Pode ser chamado várias vezes em lote."""
+        ag_id_int = int(agendamento_id or 0)
+        ag = None
+        if ag_id_int > 0:
+            res = supabase.table("agendamentos").select("*").eq("id", ag_id_int).limit(1).execute()
+            if not res.data:
+                return {"erro": f"Agendamento #{ag_id_int} não encontrado."}
+            ag = res.data[0]
+
+        nome = str(nome_destinatario or "").strip() or (str(ag.get("cliente_nome") or "").strip() if ag else "")
+        tel = str(telefone or "").strip() or (str(ag.get("cliente_whatsapp") or "").strip() if ag else "")
+        veic = str(ag.get("veiculo") or "").strip() if ag else ""
+        placa = str(ag.get("placa") or "").strip().upper() if ag else ""
+        serv = str(ag.get("tipo_servico") or "").strip() if ag else ""
+        data_br = fmt_data_br(ag.get("data_agendamento")) if ag else ""
+        hr = normalizar_hora(ag.get("hora_agendamento")) if ag else ""
+
+        if not ag and not tel and not nome:
+            return {"erro": "Informe o agendamento_id ou o nome/telefone do destinatário."}
+
+        prim_nome = nome.split()[0] if nome else ""
+        saud = f"Olá, {prim_nome}!" if prim_nome else "Olá!"
+        min_int = int(minutos or 0)
+        tipo_n = normalizar_busca(tipo_aviso)
+        msg_pers = str(mensagem_personalizada or "").strip()
+
+        veic_txt = f" do veículo {veic}" + (f" ({placa})" if placa else "") if veic else ""
+        serv_txt = f" ({serv})" if serv else ""
+
+        if msg_pers:
+            msg_final = msg_pers
+            etiqueta = "💬 Recado no WhatsApp"
+        elif "cheg" in tipo_n or "caminh" in tipo_n:
+            prev = f" (previsão de chegada em cerca de {min_int} minutos)" if min_int > 0 else ""
+            msg_final = (
+                f"{saud} Aqui é da AD Rastreamento Veicular. "
+                f"Nosso técnico já está a caminho para o atendimento{veic_txt}{prev}. "
+                "Qualquer dúvida, estamos à disposição!"
+            )
+            etiqueta = "🚗 Aviso: Estamos chegando"
+        elif "atras" in tipo_n:
+            prev = f" de aproximadamente {min_int} minutos" if min_int > 0 else ""
+            hr_txt = f" (previsto para {hr})" if hr else ""
+            msg_final = (
+                f"{saud} Aqui é da AD Rastreamento Veicular. "
+                f"Pedimos desculpas, mas teremos um pequeno atraso{prev} no atendimento{veic_txt}{hr_txt}. "
+                "Assim que estivermos chegando avisaremos novamente. Obrigado pela compreensão!"
+            )
+            etiqueta = "⏱️ Aviso: Pequeno atraso"
+        elif "confirm" in tipo_n:
+            dh_txt = f" agendado para {data_br} às {hr}" if (data_br and hr) else (f" agendado para {data_br}" if data_br else "")
+            msg_final = (
+                f"{saud} Aqui é da AD Rastreamento Veicular. "
+                f"Passando para confirmar seu atendimento{serv_txt}{veic_txt}{dh_txt}. "
+                "Podemos manter confirmado?"
+            )
+            etiqueta = "✅ Confirmação de OS"
+        else:
+            return {"erro": "Informe tipo_aviso ('confirmar', 'chegando' ou 'atraso') ou escreva o texto em mensagem_personalizada."}
+
+        url_wa = link_whatsapp_com_fallback(tel, msg_final)
+        fila_wa = st.session_state.setdefault("ia_whatsapp_prontos", [])
+        chave_wa = f"{ag_id_int}_{re.sub(r'\\D', '', tel)}_{tipo_n}"
+        fila_wa = [x for x in fila_wa if x.get("chave") != chave_wa]
+        fila_wa.append(
+            {
+                "chave": chave_wa,
+                "etiqueta": etiqueta,
+                "agendamento_id": ag_id_int,
+                "nome": nome or "Cliente",
+                "telefone": tel,
+                "detalhe": f"{veic} ({placa}) • {data_br} {hr}".strip(" •") if ag else "",
+                "mensagem": msg_final,
+                "url": url_wa,
+            }
+        )
+        st.session_state["ia_whatsapp_prontos"] = fila_wa
+        return {
+            "whatsapp_pronto": True,
+            "destinatario": nome or "Cliente",
+            "telefone_encontrado": bool(tel),
+            "total_botoes_whatsapp": len(fila_wa),
+        }
+
     ferramentas = [
         consultar_horarios_livres,
         buscar_agendamentos,
@@ -11443,6 +11536,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         propor_cadastrar_prestador,
         propor_editar_prestador,
         propor_gerenciar_feriado,
+        preparar_whatsapp_cliente,
     ]
     return ferramentas, {fn.__name__: fn for fn in ferramentas}
 
