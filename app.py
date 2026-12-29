@@ -10044,6 +10044,77 @@ def _normalizar_hora_estrita(texto: str) -> str:
     return ""
 
 
+def _hora_para_min(hhmm: str) -> int:
+    try:
+        h, m = str(hhmm).split(":")
+        return int(h) * 60 + int(m)
+    except Exception:
+        return -1
+
+
+def _limpar_cache_seguro(nome_func: str, loader_func=None):
+    fn = globals().get(nome_func)
+    if callable(fn):
+        try:
+            fn()
+        except Exception:
+            pass
+    if loader_func is not None and hasattr(loader_func, "clear"):
+        try:
+            loader_func.clear()
+        except Exception:
+            pass
+
+
+def _resolver_tabela_e_colunas(chave_cache: str, candidatos: tuple) -> tuple:
+    cache = st.session_state.setdefault("_ia_schema_cache", {})
+    if chave_cache in cache:
+        return cache[chave_cache]
+    for tab in candidatos:
+        try:
+            res = supabase.table(tab).select("*").limit(1).execute()
+            cols = set(res.data[0].keys()) if res.data else set()
+            cache[chave_cache] = (tab, cols)
+            return tab, cols
+        except Exception:
+            continue
+    return candidatos[0], set()
+
+
+def _escolher_coluna(cols: set, opcoes: tuple, padrao: str = "") -> str:
+    if cols:
+        for c in opcoes:
+            if c in cols:
+                return c
+        return ""
+    return padrao
+
+
+def _preparar_senha_prestador(senha_plana: str, tab_prest: str, cols_prest: set) -> dict:
+    s = str(senha_plana or "").strip()
+    if not s:
+        return {}
+    col_hash = _escolher_coluna(cols_prest, ("senha_hash", "password_hash"))
+    col_plain = _escolher_coluna(cols_prest, ("senha", "password"))
+    for nome_h in ("_hash_senha_prestador", "hash_senha_prestador", "_hash_senha", "hash_senha", "gerar_hash_senha"):
+        fn_h = globals().get(nome_h)
+        if callable(fn_h):
+            try:
+                val_h = fn_h(s)
+                if col_hash:
+                    return {col_hash: val_h}
+                if col_plain:
+                    return {col_plain: val_h}
+            except Exception:
+                pass
+    if col_hash:
+        import hashlib
+        return {col_hash: hashlib.sha256(s.encode("utf-8")).hexdigest()}
+    if col_plain:
+        return {col_plain: s}
+    return {}
+
+
 def _resolver_empresa_ia(nome_informado: str, empresas: list):
     alvo = normalizar_busca(nome_informado)
     if not alvo:
@@ -10134,6 +10205,49 @@ def _buscar_rastreadores_compativeis(empresa_nome: str, prestador_nome: str, tod
     return comp
 
 
+def _enfileirar_acao_ia(acao: dict) -> int:
+    fila = st.session_state.setdefault("ia_acoes_pendentes", [])
+    # Evita duplicar edição sobre o mesmo registro na mesma fila
+    chave_nova = acao.get("chave_unica")
+    if chave_nova:
+        fila = [x for x in fila if x.get("chave_unica") != chave_nova]
+    fila.append(acao)
+    st.session_state["ia_acoes_pendentes"] = fila
+    return len(fila)
+
+
+def _conflito_na_fila_ia(data_iso: str, hora_hhmm: str, ignorar_ag_id=None) -> str:
+    alvo_min = _hora_para_min(hora_hhmm)
+    if alvo_min < 0:
+        return ""
+    for item in st.session_state.get("ia_acoes_pendentes") or []:
+        t = item.get("tipo")
+        if t == "agendar":
+            p = item.get("payload") or {}
+            d_i, h_i = str(p.get("data_agendamento") or "")[:10], normalizar_hora(p.get("hora_agendamento"))
+            desc = f"Novo agendamento ({p.get('veiculo') or ''})"
+        elif t == "editar_agendamento" and item.get("mudou_dh"):
+            ag_i = item.get("ag") or {}
+            if ignorar_ag_id is not None and ag_i.get("id") == ignorar_ag_id:
+                continue
+            u = item.get("upd") or {}
+            d_i, h_i = str(u.get("data_agendamento") or "")[:10], normalizar_hora(u.get("hora_agendamento"))
+            desc = f"OS #{ag_i.get('id')} ({ag_i.get('veiculo') or ''})"
+        else:
+            continue
+        if d_i == data_iso:
+            m_i = _hora_para_min(h_i)
+            if m_i >= 0 and abs(alvo_min - m_i) < 90:
+                return f"{h_i} ({desc} já na fila de confirmação)"
+    return ""
+
+
+def _horarios_livres_considerando_fila(ags: list, data_iso: str, ignorar_id=None, feriados=None) -> tuple:
+    ocupados, livres = obter_horarios_status(ags, data_iso, ignorar_id=ignorar_id, feriados=feriados)
+    livres_filtrados = [h for h in livres if not _conflito_na_fila_ia(data_iso, h, ignorar_ag_id=ignorar_id)]
+    return ocupados, livres_filtrados
+
+
 def _construir_ferramentas_ia(ctx: dict) -> tuple:
     empresas = ctx["empresas"]
     mapa_empresas = ctx["mapa_empresas"]
@@ -10144,9 +10258,9 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         """Consulta horários livres e ocupados para uma data no formato YYYY-MM-DD."""
         dt = _parse_data_iso_estrita(data_iso)
         if not dt:
-            return {"erro": "Data inválida. Use o formato YYYY-MM-DD."}
+            return {"erro": "Data inválida. Use YYYY-MM-DD."}
         ags = carregar_agendamentos(apenas_agendadas=False)
-        ocupados, livres = obter_horarios_status(ags, dt.isoformat(), feriados=feriados)
+        ocupados, livres = _horarios_livres_considerando_fila(ags, dt.isoformat(), feriados=feriados)
         bloq_fer, fer = feriado_bloqueia_data(dt, feriados)
         return {
             "data": dt.isoformat(),
@@ -10161,13 +10275,21 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "regra_almoco": "11:30 às 13:00 bloqueado (blocos de 1h30).",
         }
 
-    def buscar_agendamentos(termo: str = "", data_iso: str = "", apenas_ativos: bool = True) -> dict:
-        """Busca agendamentos por placa, veículo, cliente, empresa, ID ou data (YYYY-MM-DD)."""
+    def buscar_agendamentos(
+        termo: str = "",
+        data_iso: str = "",
+        apenas_ativos: bool = True,
+        apenas_atrasados: bool = False,
+    ) -> dict:
+        """Busca agendamentos por placa, veículo, cliente, empresa, ID, data (YYYY-MM-DD) ou apenas atrasados."""
         ags = carregar_agendamentos(apenas_agendadas=False)
         resultados = []
         termo_s = str(termo or "").strip()
         dt_filtro = _parse_data_iso_estrita(data_iso) if str(data_iso or "").strip() else None
         for a in ags:
+            eh_atr = agendamento_esta_atrasado(a)
+            if apenas_atrasados and not eh_atr:
+                continue
             if apenas_ativos and not agendamento_ativo(a) and a.get("status") != "Frustrada":
                 continue
             if dt_filtro and str(a.get("data_agendamento") or "")[:10] != dt_filtro.isoformat():
@@ -10180,7 +10302,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
                     "data": str(a.get("data_agendamento") or "")[:10],
                     "hora": normalizar_hora(a.get("hora_agendamento")),
                     "status": a.get("status"),
-                    "atrasada": agendamento_esta_atrasado(a),
+                    "atrasada": eh_atr,
                     "empresa": a.get("empresa_nome"),
                     "tipo_servico": a.get("tipo_servico"),
                     "prestador": a.get("prestador_nome") or PRESTADOR_PADRAO,
@@ -10194,17 +10316,36 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
                     "observacao": a.get("observacao") or "",
                 }
             )
-        return {"quantidade": len(resultados), "agendamentos": resultados[:25]}
+        return {"quantidade": len(resultados), "agendamentos": resultados[:40]}
 
-    def buscar_os_concluidas(termo: str = "", mes: int = 0, ano: int = 0) -> dict:
-        """Busca Ordens de Serviço concluídas (tabela vistorias) por placa, veículo, cliente, empresa, ID ou mês/ano."""
-        m_int = int(mes or 0)
-        a_int = int(ano or 0)
+    def buscar_os_concluidas(
+        termo: str = "",
+        mes: int = 0,
+        ano: int = 0,
+        status_pagamento: str = "",
+        status_repasse: str = "",
+        prestador: str = "",
+        empresa: str = "",
+    ) -> dict:
+        """Busca OS concluídas (tabela vistorias) com filtros opcionais de termo, mês/ano, status, prestador ou empresa."""
+        m_int, a_int = int(mes or 0), int(ano or 0)
         vists = carregar_vistorias(a_int, m_int) if (a_int > 0 and 1 <= m_int <= 12) else carregar_vistorias()
         termo_s = str(termo or "").strip()
+        sp_s = normalizar_busca(status_pagamento)
+        sr_s = normalizar_busca(status_repasse)
+        pr_s = normalizar_busca(prestador)
+        em_s = normalizar_busca(empresa)
         achadas = []
         for v in vists:
             if termo_s and not corresponde_busca(v, termo_s):
+                continue
+            if sp_s and sp_s not in normalizar_busca(v.get("status_pagamento") or ""):
+                continue
+            if sr_s and sr_s not in normalizar_busca(v.get("status_repasse") or ""):
+                continue
+            if pr_s and pr_s not in normalizar_busca(v.get("prestador_nome") or PRESTADOR_PADRAO):
+                continue
+            if em_s and em_s not in normalizar_busca(v.get("empresa_nome") or ""):
                 continue
             achadas.append(
                 {
@@ -10225,15 +10366,60 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
                     "rastreador_imei": v.get("rastreador_imei") or "",
                 }
             )
-        return {"quantidade": len(achadas), "ordens_servico": achadas[:25]}
+        return {"quantidade": len(achadas), "ordens_servico": achadas[:35]}
+
+    def resumo_financeiro(mes: int = 0, ano: int = 0, prestador: str = "", empresa: str = "") -> dict:
+        """Retorna resumo financeiro (faturamento, recebido, pendente e repasses a pagar/pagos por prestador) do mês/ano."""
+        hj = hoje_br()
+        m_int = int(mes or hj.month)
+        a_int = int(ano or hj.year)
+        vists = carregar_vistorias(a_int, m_int)
+        pr_s = normalizar_busca(prestador)
+        em_s = normalizar_busca(empresa)
+        tot_fat = tot_rec = tot_pend = rep_pagar = rep_pago = 0.0
+        por_prest = {}
+        qtd = 0
+        for v in vists:
+            pn = (v.get("prestador_nome") or PRESTADOR_PADRAO).strip()
+            en = (v.get("empresa_nome") or "").strip()
+            if pr_s and pr_s not in normalizar_busca(pn):
+                continue
+            if em_s and em_s not in normalizar_busca(en):
+                continue
+            qtd += 1
+            val = float(v.get("valor") or 0.0)
+            sp = (v.get("status_pagamento") or "").strip()
+            rep = float(obter_repasse_os(v) or 0.0)
+            sr = (v.get("status_repasse") or "").strip()
+            tot_fat += val
+            if sp == "Recebido":
+                tot_rec += val
+            elif sp == "Pendente":
+                tot_pend += val
+            if rep > 0:
+                d = por_prest.setdefault(pn, {"a_pagar": 0.0, "pago": 0.0, "qtd_os": 0})
+                d["qtd_os"] += 1
+                if sr == "Pago":
+                    rep_pago += rep
+                    d["pago"] += rep
+                else:
+                    rep_pagar += rep
+                    d["a_pagar"] += rep
+        return {
+            "periodo": f"{m_int:02d}/{a_int}",
+            "total_os": qtd,
+            "faturamento_total": round(tot_fat, 2),
+            "recebido": round(tot_rec, 2),
+            "a_receber": round(tot_pend, 2),
+            "repasses_a_pagar": round(rep_pagar, 2),
+            "repasses_pagos": round(rep_pago, 2),
+            "por_prestador": por_prest,
+        }
 
     def consultar_estoque_rastreadores(empresa: str = "", status: str = "", prestador: str = "", termo: str = "") -> dict:
         """Consulta rastreadores cadastrados no estoque filtrando por empresa, status, prestador ou ID/IMEI/modelo."""
         rasts = carregar_rastreadores()
-        emp_s = str(empresa or "").strip()
-        st_s = str(status or "").strip()
-        pr_s = str(prestador or "").strip()
-        termo_s = str(termo or "").strip()
+        emp_s, st_s, pr_s, termo_s = str(empresa or "").strip(), str(status or "").strip(), str(prestador or "").strip(), str(termo or "").strip()
         achados = []
         for r in rasts:
             if emp_s and not empresas_rastreador_compativeis(r.get("empresa_origem"), emp_s):
@@ -10257,7 +10443,31 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
                     "vistoria_id": r.get("vistoria_id"),
                 }
             )
-        return {"quantidade": len(achados), "rastreadores": achados[:30]}
+        return {"quantidade": len(achados), "rastreadores": achados[:35]}
+
+    def listar_empresas(termo: str = "") -> dict:
+        """Lista as empresas parceiras cadastradas com categoria, tipos, valor e contato."""
+        t_s = normalizar_busca(termo)
+        out = []
+        for e in empresas:
+            if t_s and t_s not in normalizar_busca(str(e.get("nome") or "")):
+                continue
+            out.append({k: v for k, v in e.items() if k not in ("logo_base64", "foto_base64")})
+        return {"quantidade": len(out), "empresas": out[:40]}
+
+    def listar_prestadores(termo: str = "") -> dict:
+        """Lista os prestadores cadastrados (sem expor senhas)."""
+        t_s = normalizar_busca(termo)
+        out = []
+        for p in prestadores:
+            if t_s and t_s not in normalizar_busca(str(p.get("nome") or "")):
+                continue
+            out.append({k: v for k, v in p.items() if "senha" not in k.lower() and "password" not in k.lower()})
+        return {"quantidade": len(out), "prestadores": out[:40]}
+
+    def listar_feriados() -> dict:
+        """Lista os feriados cadastrados no sistema."""
+        return {"quantidade": len(feriados), "feriados": feriados[:40]}
 
     def propor_agendamento(
         empresa: str,
@@ -10274,7 +10484,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         valor_os: float = -1.0,
         valor_repasse: float = -1.0,
     ) -> dict:
-        """Prepara (sem salvar ainda) um novo agendamento após validar horário, almoço, feriado e conflito de 1h30. Use valor_os=-1 e valor_repasse=-1 para cálculo automático."""
+        """Enfileira (para confirmação) um novo agendamento. Pode ser chamado várias vezes na mesma resposta."""
         dt = _parse_data_iso_estrita(data_iso)
         hr = _normalizar_hora_estrita(hora_hhmm)
         if not dt:
@@ -10285,17 +10495,16 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         valido, msg_val = validar_horario_atendimento(dt, hr, feriados=feriados, bloquear_passado=True)
         if not valido:
             ags = carregar_agendamentos(apenas_agendadas=False)
-            _, livres = obter_horarios_status(ags, dt.isoformat(), feriados=feriados)
+            _, livres = _horarios_livres_considerando_fila(ags, dt.isoformat(), feriados=feriados)
             return {"erro": msg_val, "horarios_livres_no_dia": livres}
 
         conflito = verificar_conflito_horario(dt.isoformat(), hr)
-        if conflito:
+        confl_fila = _conflito_na_fila_ia(dt.isoformat(), hr)
+        if conflito or confl_fila:
             ags = carregar_agendamentos(apenas_agendadas=False)
-            _, livres = obter_horarios_status(ags, dt.isoformat(), feriados=feriados)
-            return {
-                "erro": f"Conflito de horário (1h30) com {conflito.get('hora_agendamento')} ({conflito.get('empresa_nome')} — {conflito.get('veiculo')}).",
-                "horarios_livres_no_dia": livres,
-            }
+            _, livres = _horarios_livres_considerando_fila(ags, dt.isoformat(), feriados=feriados)
+            mot = confl_fila if confl_fila else f"{conflito.get('hora_agendamento')} ({conflito.get('empresa_nome')} — {conflito.get('veiculo')})"
+            return {"erro": f"Conflito de horário (1h30) com {mot}.", "horarios_livres_no_dia": livres}
 
         emp_obj, emp_nome_final = _resolver_empresa_ia(empresa, empresas)
         if not emp_nome_final:
@@ -10315,27 +10524,20 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             if (valor_os is None or float(valor_os) < 0)
             else float(valor_os)
         )
-        if eh_ext:
-            rep_final = (
+        rep_final = (
+            (
                 sugerir_repasse_servico(
-                    emp_nome_final,
-                    cat_emp,
-                    serv_final,
-                    obter_prestador_por_nome(prest_final, prestadores),
-                    valor_os=val_final,
+                    emp_nome_final, cat_emp, serv_final,
+                    obter_prestador_por_nome(prest_final, prestadores), valor_os=val_final,
                 )
                 if (valor_repasse is None or float(valor_repasse) < 0)
                 else float(valor_repasse)
             )
-        else:
-            rep_final = 0.0
+            if eh_ext else 0.0
+        )
 
-        cli_s = str(cliente_nome or "").strip()
-        wa_s = str(cliente_whatsapp or "").strip()
-        end_s = str(endereco or "").strip()
-        veic_s = str(veiculo or "").strip()
-        placa_up = str(placa or "").strip().upper()
-        obs_s = str(observacao or "").strip()
+        cli_s, wa_s, end_s = str(cliente_nome or "").strip(), str(cliente_whatsapp or "").strip(), str(endereco or "").strip()
+        veic_s, placa_up, obs_s = str(veiculo or "").strip(), str(placa or "").strip().upper(), str(observacao or "").strip()
 
         payload = {
             "empresa_id": None,
@@ -10357,15 +10559,12 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "origem": "Assistente IA",
         }
         linhas = [
-            ("Empresa", emp_nome_final),
-            ("Serviço", serv_final),
+            ("Empresa / Serviço", f"{emp_nome_final} • {serv_final}"),
             ("Prestador", prest_final),
             ("Data / Hora", f"{DIAS_SEMANA_COMPLETO[dt.weekday()]}, {dt.strftime('%d/%m/%Y')} às {hr}"),
             ("Veículo / Placa", f"{veic_s} ({placa_up})"),
-            ("Cliente", cli_s or "-"),
+            ("Cliente", f"{cli_s or '-'}" + (f" • {wa_s}" if wa_s else "")),
         ]
-        if wa_s:
-            linhas.append(("WhatsApp", wa_s))
         if end_s:
             linhas.append(("Endereço", end_s))
         linhas.append(("Valor OS", fmt_moeda(val_final) if val_final > 0 else "Sem cobrança"))
@@ -10374,15 +10573,15 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         if obs_s:
             linhas.append(("Observação", obs_s))
 
-        st.session_state["ia_acao_pendente"] = {
+        qtd = _enfileirar_acao_ia({
             "tipo": "agendar",
-            "titulo": "📅 Confirmar Novo Agendamento",
+            "titulo": f"📅 Novo Agendamento — {veic_s} ({placa_up})",
             "cor": "green",
             "rotulo_confirmar": "✅ Confirmar Agendamento",
             "resumo_linhas": linhas,
             "payload": payload,
-        }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar o agendamento."}
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
 
     def propor_editar_ou_reagendar_agendamento(
         agendamento_id: int,
@@ -10400,13 +10599,14 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         novo_valor_os: float = -1.0,
         novo_valor_repasse: float = -1.0,
     ) -> dict:
-        """Prepara (sem salvar ainda) edição, reagendamento ou transferência para prestador de um agendamento existente."""
-        res = supabase.table("agendamentos").select("*").eq("id", int(agendamento_id)).limit(1).execute()
+        """Enfileira (para confirmação) edição, reagendamento ou transferência de um agendamento. Chame uma vez para CADA OS quando atualizar várias."""
+        ag_id_int = int(agendamento_id)
+        res = supabase.table("agendamentos").select("*").eq("id", ag_id_int).limit(1).execute()
         if not res.data:
-            return {"erro": f"Agendamento #{agendamento_id} não encontrado."}
+            return {"erro": f"Agendamento #{ag_id_int} não encontrado."}
         ag = res.data[0]
         upd = {}
-        linhas = [("Agendamento", f"#{ag['id']} — {ag.get('veiculo') or ''} ({ag.get('placa') or '-'})")]
+        linhas = [("OS", f"#{ag['id']} — {ag.get('veiculo') or ''} ({ag.get('placa') or '-'})")]
 
         n_data_s = str(nova_data_iso or "").strip()
         n_hora_s = str(nova_hora_hhmm or "").strip()
@@ -10435,16 +10635,15 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             valido, msg_val = validar_horario_atendimento(dt_nova, hr_nova, feriados=feriados, bloquear_passado=True)
             if not valido:
                 ags = carregar_agendamentos(apenas_agendadas=False)
-                _, livres = obter_horarios_status(ags, dt_nova.isoformat(), ignorar_id=ag["id"], feriados=feriados)
+                _, livres = _horarios_livres_considerando_fila(ags, dt_nova.isoformat(), ignorar_id=ag["id"], feriados=feriados)
                 return {"erro": msg_val, "horarios_livres_no_dia": livres}
             conflito = verificar_conflito_horario(dt_nova.isoformat(), hr_nova, ignorar_id=ag["id"])
-            if conflito:
+            confl_fila = _conflito_na_fila_ia(dt_nova.isoformat(), hr_nova, ignorar_ag_id=ag["id"])
+            if conflito or confl_fila:
                 ags = carregar_agendamentos(apenas_agendadas=False)
-                _, livres = obter_horarios_status(ags, dt_nova.isoformat(), ignorar_id=ag["id"], feriados=feriados)
-                return {
-                    "erro": f"Conflito de horário (1h30) com {conflito.get('hora_agendamento')} ({conflito.get('empresa_nome')} — {conflito.get('veiculo')}).",
-                    "horarios_livres_no_dia": livres,
-                }
+                _, livres = _horarios_livres_considerando_fila(ags, dt_nova.isoformat(), ignorar_id=ag["id"], feriados=feriados)
+                mot = confl_fila if confl_fila else f"{conflito.get('hora_agendamento')} ({conflito.get('empresa_nome')} — {conflito.get('veiculo')})"
+                return {"erro": f"Conflito de horário (1h30) com {mot}.", "horarios_livres_no_dia": livres}
             upd["data_agendamento"] = dt_nova.isoformat()
             upd["hora_agendamento"] = hr_nova
             if ag.get("status") == "Frustrada":
@@ -10452,9 +10651,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             ant_str = f"{fmt_data_br(ag.get('data_agendamento'))} às {normalizar_hora(ag.get('hora_agendamento'))}"
             nov_str = f"{dt_nova.strftime('%d/%m/%Y')} às {hr_nova}"
             linhas.append(("Data / Hora", f"{ant_str} → {nov_str}"))
-            obs_reag = f"Reagendado de {ant_str}"
-            if n_obs_s:
-                obs_reag = f"{obs_reag}: {n_obs_s}"
+            obs_reag = f"Reagendado de {ant_str}" + (f": {n_obs_s}" if n_obs_s else "")
             upd["observacao"] = obs_reag
 
         emp_final = ag.get("empresa_nome") or ""
@@ -10519,14 +10716,10 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         elif mudou_prest:
             sug_r = (
                 sugerir_repasse_servico(
-                    emp_final,
-                    cat_emp,
-                    serv_final,
-                    obter_prestador_por_nome(prest_final, prestadores),
-                    valor_os=val_base,
+                    emp_final, cat_emp, serv_final,
+                    obter_prestador_por_nome(prest_final, prestadores), valor_os=val_base,
                 )
-                if eh_ext_f
-                else 0.0
+                if eh_ext_f else 0.0
             )
             upd["valor_repasse_previsto"] = float(sug_r)
             if eh_ext_f:
@@ -10535,9 +10728,10 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         if not upd:
             return {"erro": "Nenhuma alteração foi informada para este agendamento."}
 
-        st.session_state["ia_acao_pendente"] = {
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"editar_ag_{ag['id']}",
             "tipo": "editar_agendamento",
-            "titulo": f"✏️ Confirmar Alteração no Agendamento #{ag['id']}",
+            "titulo": f"✏️ Alterar Agendamento #{ag['id']} — {ag.get('veiculo') or ''}",
             "cor": "purple",
             "rotulo_confirmar": "✅ Confirmar Alteração",
             "resumo_linhas": linhas,
@@ -10546,14 +10740,15 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "mudou_dh": mudou_dh,
             "mudou_prest": mudou_prest,
             "cat_emp": cat_emp,
-        }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar a edição."}
+        })
+        return {"enfileirado": True, "agendamento_id": ag["id"], "total_na_fila": qtd}
 
     def propor_cancelar_ou_frustrada(agendamento_id: int, acao: str = "frustrada", motivo: str = "") -> dict:
-        """Prepara (sem alterar ainda) marcar um agendamento como Frustrada ou excluí-lo. acao: 'frustrada' ou 'excluir'."""
-        res = supabase.table("agendamentos").select("*").eq("id", int(agendamento_id)).limit(1).execute()
+        """Enfileira marcar um agendamento como Frustrada ou excluí-lo. acao: 'frustrada' ou 'excluir'."""
+        ag_id_int = int(agendamento_id)
+        res = supabase.table("agendamentos").select("*").eq("id", ag_id_int).limit(1).execute()
         if not res.data:
-            return {"erro": f"Agendamento #{agendamento_id} não encontrado."}
+            return {"erro": f"Agendamento #{ag_id_int} não encontrado."}
         ag = res.data[0]
         acao_norm = normalizar_busca(acao)
         eh_excluir = "exclu" in acao_norm or "apag" in acao_norm or "delet" in acao_norm
@@ -10563,30 +10758,25 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "Rastreamento" if "ad rastreamento" in str(ag.get("empresa_nome") or "").lower() else "Vistoria"
         )
         linhas = [
-            ("Agendamento", f"#{ag['id']}"),
-            ("Empresa", ag.get("empresa_nome") or "-"),
+            ("OS", f"#{ag['id']} • {ag.get('empresa_nome') or '-'}"),
             ("Veículo / Placa", f"{ag.get('veiculo') or ''} ({ag.get('placa') or '-'})"),
-            ("Cliente", ag.get("cliente_nome") or "-"),
             ("Data / Hora", f"{fmt_data_br(ag.get('data_agendamento'))} às {normalizar_hora(ag.get('hora_agendamento'))}"),
         ]
         if not eh_excluir:
-            linhas.append(("Motivo / Obs.", obs_f))
+            linhas.append(("Motivo", obs_f))
 
-        st.session_state["ia_acao_pendente"] = {
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"canc_ag_{ag['id']}",
             "tipo": "excluir_agendamento" if eh_excluir else "frustrada",
-            "titulo": (
-                f"🗑️ Confirmar Exclusão do Agendamento #{ag['id']}"
-                if eh_excluir
-                else f"❌ Confirmar Agendamento #{ag['id']} como Frustrada"
-            ),
+            "titulo": f"🗑️ Excluir Agendamento #{ag['id']}" if eh_excluir else f"❌ Marcar #{ag['id']} como Frustrada",
             "cor": "red",
-            "rotulo_confirmar": "🗑️ Sim, excluir" if eh_excluir else "❌ Marcar como Frustrada",
+            "rotulo_confirmar": "🗑️ Confirmar Exclusão" if eh_excluir else "❌ Marcar Frustrada",
             "resumo_linhas": linhas,
             "ag": ag,
             "motivo": obs_f,
             "cat_emp": cat_emp,
-        }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar."}
+        })
+        return {"enfileirado": True, "agendamento_id": ag["id"], "total_na_fila": qtd}
 
     def propor_finalizar_os(
         agendamento_id: int,
@@ -10597,13 +10787,14 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         valor_repasse: float = -1.0,
         data_vistoria_iso: str = "",
     ) -> dict:
-        """Prepara (sem finalizar ainda) a baixa/encerramento de um agendamento como OS concluída, vinculando rastreador da mesma empresa quando houver."""
-        res = supabase.table("agendamentos").select("*").eq("id", int(agendamento_id)).limit(1).execute()
+        """Enfileira a baixa/conclusão de um agendamento como OS concluída, baixando rastreador compatível se informado."""
+        ag_id_int = int(agendamento_id)
+        res = supabase.table("agendamentos").select("*").eq("id", ag_id_int).limit(1).execute()
         if not res.data:
-            return {"erro": f"Agendamento #{agendamento_id} não encontrado."}
+            return {"erro": f"Agendamento #{ag_id_int} não encontrado."}
         ag = res.data[0]
         if ag.get("status") == "Concluida":
-            return {"erro": f"O agendamento #{agendamento_id} já está concluído."}
+            return {"erro": f"O agendamento #{ag_id_int} já está concluído."}
 
         emp_nome = ag.get("empresa_nome") or ""
         emp_obj = mapa_empresas.get(emp_nome, {})
@@ -10634,42 +10825,31 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             rep_final = float(ag.get("valor_repasse_previsto"))
         else:
             rep_final = sugerir_repasse_servico(
-                emp_nome,
-                cat_emp,
-                serv,
-                obter_prestador_por_nome(prest, prestadores),
-                valor_os=val_final,
+                emp_nome, cat_emp, serv,
+                obter_prestador_por_nome(prest, prestadores), valor_os=val_final,
             )
         st_rep = "Pendente" if rep_final > 0 else "Sem Repasse"
 
         r_sel = None
-        cid_s = str(rastreador_codigo_id or "").strip()
-        im_s = str(rastreador_imei or "").strip()
+        cid_s, im_s = str(rastreador_codigo_id or "").strip(), str(rastreador_imei or "").strip()
         if cid_s or im_s:
             todos_r = carregar_rastreadores()
-            cid_alvo = cid_s.lower()
-            im_alvo = im_s.lower()
+            cid_alvo, im_alvo = cid_s.lower(), im_s.lower()
             for r in todos_r:
-                match_cid = cid_alvo and str(r.get("codigo_id") or "").strip().lower() == cid_alvo
-                match_im = im_alvo and str(r.get("imei") or "").strip().lower() == im_alvo
-                if match_cid or match_im:
+                if (cid_alvo and str(r.get("codigo_id") or "").strip().lower() == cid_alvo) or (
+                    im_alvo and str(r.get("imei") or "").strip().lower() == im_alvo
+                ):
                     if not empresas_rastreador_compativeis(r.get("empresa_origem"), emp_nome):
-                        return {
-                            "erro": f"O rastreador pertence à empresa '{r.get('empresa_origem')}', diferente da OS ('{emp_nome}')."
-                        }
+                        return {"erro": f"Rastreador pertence à empresa '{r.get('empresa_origem')}', diferente da OS ('{emp_nome}')."}
                     if r.get("status") not in ("Na Central", "Com Prestador"):
-                        return {"erro": f"O rastreador encontrado está com status '{r.get('status')}' e não pode ser vinculado."}
+                        return {"erro": f"Rastreador está com status '{r.get('status')}'."}
                     r_sel = r
                     break
             if not r_sel:
                 comp = _buscar_rastreadores_compativeis(emp_nome, prest, todos_r)
-                op_disp = [
-                    fmt_identificacao_rastreador(x.get("codigo_id"), x.get("imei"), x.get("modelo"))
-                    for x in comp[:10]
-                ]
                 return {
                     "erro": f"Rastreador não encontrado disponível para {emp_nome}.",
-                    "rastreadores_disponiveis_da_empresa": op_disp,
+                    "disponiveis": [fmt_identificacao_rastreador(x.get("codigo_id"), x.get("imei"), x.get("modelo")) for x in comp[:10]],
                 }
 
         mod_s = str(modalidade or "Nova").strip()
@@ -10700,36 +10880,27 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "rastreador_imei": (r_sel.get("imei") or None) if r_sel else None,
         }
         linhas = [
-            ("Agendamento", f"#{ag['id']}"),
-            ("Empresa", emp_nome),
-            ("Serviço", tipo_final),
-            ("Prestador", prest),
+            ("Agendamento", f"#{ag['id']} • {emp_nome} ({tipo_final})"),
             ("Veículo / Placa", f"{payload['veiculo']} ({payload['placa']})"),
-            ("Data OS", dt_vist.strftime("%d/%m/%Y")),
-            ("Valor OS", "Sem cobrança" if status_pg == "Sem Cobrança" else fmt_moeda(val_final)),
+            ("Data / Valor", f"{dt_vist.strftime('%d/%m/%Y')} • {'Sem cobrança' if status_pg == 'Sem Cobrança' else fmt_moeda(val_final)}"),
         ]
         if eh_ext and rep_final > 0:
-            linhas.append(("Repasse Prestador", fmt_moeda(rep_final)))
+            linhas.append(("Repasse", f"{prest}: {fmt_moeda(rep_final)}"))
         if r_sel:
-            loc_r = f"Com {r_sel.get('prestador_nome')}" if r_sel.get("status") == "Com Prestador" else "Na Central"
-            linhas.append(
-                (
-                    "Rastreador (baixa)",
-                    f"{fmt_identificacao_rastreador(r_sel.get('codigo_id'), r_sel.get('imei'), r_sel.get('modelo'))} ({loc_r})",
-                )
-            )
+            linhas.append(("Rastreador", fmt_identificacao_rastreador(r_sel.get("codigo_id"), r_sel.get("imei"), r_sel.get("modelo"))))
 
-        st.session_state["ia_acao_pendente"] = {
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"fin_ag_{ag['id']}",
             "tipo": "finalizar_os",
-            "titulo": f"✅ Confirmar Baixa da OS (Agend. #{ag['id']})",
+            "titulo": f"✅ Finalizar OS (Agend. #{ag['id']})",
             "cor": "green",
             "rotulo_confirmar": "✅ Finalizar OS",
             "resumo_linhas": linhas,
             "ag": ag,
             "payload": payload,
             "rastreador": r_sel,
-        }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar a finalização da OS."}
+        })
+        return {"enfileirado": True, "agendamento_id": ag["id"], "total_na_fila": qtd}
 
     def propor_editar_os_concluida(
         os_id: int,
@@ -10742,111 +10913,141 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         novo_valor_repasse: float = -1.0,
         novo_status_repasse: str = "",
     ) -> dict:
-        """Prepara (sem alterar ainda) edição de dados ou status financeiro de uma OS já concluída."""
-        res = supabase.table("vistorias").select(COLUNAS_VISTORIA_LEVE).eq("id", int(os_id)).limit(1).execute()
+        """Enfileira alteração de dados ou status financeiro (Recebido/Pendente/Pago) de uma OS concluída."""
+        os_id_int = int(os_id)
+        res = supabase.table("vistorias").select(COLUNAS_VISTORIA_LEVE).eq("id", os_id_int).limit(1).execute()
         if not res.data:
-            return {"erro": f"OS #{os_id} não encontrada."}
+            return {"erro": f"OS #{os_id_int} não encontrada."}
         v = res.data[0]
         upd = {}
         linhas = [("OS Concluída", f"#{v['id']} — {v.get('veiculo') or ''} ({v.get('placa') or '-'})")]
-        n_cli = str(novo_cliente or "").strip()
-        n_veic = str(novo_veiculo or "").strip()
-        n_pl = str(nova_placa or "").strip()
-        n_end = str(novo_endereco or "").strip()
-        n_sp = str(novo_status_pagamento or "").strip()
-        n_sr = str(novo_status_repasse or "").strip()
-
-        if n_cli:
-            upd["cliente_nome"] = n_cli
-            linhas.append(("Cliente", n_cli))
-        if n_veic:
-            upd["veiculo"] = n_veic
-            linhas.append(("Veículo", n_veic))
-        if n_pl:
-            upd["placa"] = n_pl.upper()
-            linhas.append(("Placa", n_pl.upper()))
-        if n_end:
-            upd["endereco"] = n_end
-            linhas.append(("Endereço", n_end))
+        for campo_in, col_db, rot, upper in (
+            (novo_cliente, "cliente_nome", "Cliente", False),
+            (novo_veiculo, "veiculo", "Veículo", False),
+            (nova_placa, "placa", "Placa", True),
+            (novo_endereco, "endereco", "Endereço", False),
+        ):
+            val_s = str(campo_in or "").strip()
+            if val_s:
+                val_s = val_s.upper() if upper else val_s
+                upd[col_db] = val_s
+                linhas.append((rot, val_s))
         if novo_valor_os is not None and float(novo_valor_os) >= 0:
             upd["valor"] = float(novo_valor_os)
             linhas.append(("Valor OS", fmt_moeda(float(novo_valor_os))))
+        n_sp = str(novo_status_pagamento or "").strip()
         if n_sp:
             if n_sp not in ("Pendente", "Recebido", "Sem Cobrança"):
-                return {"erro": "Status de pagamento inválido. Use: Pendente, Recebido ou Sem Cobrança."}
+                return {"erro": "Status pagamento deve ser: Pendente, Recebido ou Sem Cobrança."}
             upd["status_pagamento"] = n_sp
-            if n_sp == "Recebido":
-                upd["data_recebimento"] = v.get("data_recebimento") or hoje_br().isoformat()
-            elif n_sp == "Sem Cobrança":
+            upd["data_recebimento"] = (v.get("data_recebimento") or hoje_br().isoformat()) if n_sp == "Recebido" else None
+            if n_sp == "Sem Cobrança":
                 upd["valor"] = 0.0
-                upd["data_recebimento"] = None
-            else:
-                upd["data_recebimento"] = None
-            linhas.append(("Status Pagamento", n_sp))
+            linhas.append(("Pagamento", n_sp))
         if novo_valor_repasse is not None and float(novo_valor_repasse) >= 0:
             upd["valor_repasse"] = float(novo_valor_repasse)
             if float(novo_valor_repasse) <= 0:
                 upd["status_repasse"] = "Sem Repasse"
                 upd["data_pagamento_repasse"] = None
-            linhas.append(("Valor Repasse", fmt_moeda(float(novo_valor_repasse))))
+            linhas.append(("Repasse", fmt_moeda(float(novo_valor_repasse))))
+        n_sr = str(novo_status_repasse or "").strip()
         if n_sr:
             if n_sr not in ("Pendente", "Pago"):
-                return {"erro": "Status de repasse inválido. Use: Pendente ou Pago."}
+                return {"erro": "Status repasse deve ser: Pendente ou Pago."}
             upd["status_repasse"] = n_sr
             upd["data_pagamento_repasse"] = (v.get("data_pagamento_repasse") or hoje_br().isoformat()) if n_sr == "Pago" else None
             linhas.append(("Status Repasse", n_sr))
 
         if not upd:
-            return {"erro": "Nenhuma alteração foi informada para essa OS."}
-
-        st.session_state["ia_acao_pendente"] = {
+            return {"erro": "Nenhuma alteração foi informada."}
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"edit_os_{v['id']}",
             "tipo": "editar_os",
-            "titulo": f"✏️ Confirmar Alteração na OS #{v['id']}",
+            "titulo": f"✏️ Alterar OS #{v['id']}",
             "cor": "purple",
             "rotulo_confirmar": "✅ Salvar Correção",
             "resumo_linhas": linhas,
             "os_id": v["id"],
             "upd": upd,
-        }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar a correção."}
+        })
+        return {"enfileirado": True, "os_id": v["id"], "total_na_fila": qtd}
 
     def propor_reabrir_os(os_id: int) -> dict:
-        """Prepara (sem alterar ainda) a reabertura de uma OS concluída para voltar como Agendada e estornar o rastreador."""
-        res = supabase.table("vistorias").select(COLUNAS_VISTORIA_LEVE).eq("id", int(os_id)).limit(1).execute()
+        """Enfileira a reabertura de uma OS concluída para voltar como Agendada e estornar rastreador."""
+        os_id_int = int(os_id)
+        res = supabase.table("vistorias").select(COLUNAS_VISTORIA_LEVE).eq("id", os_id_int).limit(1).execute()
         if not res.data:
-            return {"erro": f"OS #{os_id} não encontrada."}
+            return {"erro": f"OS #{os_id_int} não encontrada."}
         v = res.data[0]
         if not v.get("agendamento_id"):
-            return {"erro": f"A OS #{os_id} foi lançada avulsa e não possui agendamento para reabrir."}
+            return {"erro": f"OS #{os_id_int} é avulsa e não tem agendamento para reabrir."}
         linhas = [
-            ("OS Concluída", f"#{v['id']}"),
+            ("OS", f"#{v['id']} • {v.get('empresa_nome') or '-'}"),
             ("Veículo / Placa", f"{v.get('veiculo') or ''} ({v.get('placa') or '-'})"),
-            ("Empresa", v.get("empresa_nome") or "-"),
         ]
-        ident = fmt_identificacao_rastreador(v.get("rastreador_codigo_id"), v.get("rastreador_imei"))
         if v.get("rastreador_codigo_id") or v.get("rastreador_imei"):
-            linhas.append(("Estorno Rastreador", f"{ident} volta ao estoque"))
-
-        st.session_state["ia_acao_pendente"] = {
+            linhas.append(("Estorno Rastreador", fmt_identificacao_rastreador(v.get("rastreador_codigo_id"), v.get("rastreador_imei"))))
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"reabrir_os_{v['id']}",
             "tipo": "reabrir_os",
-            "titulo": f"↩️ Confirmar Reabertura da OS #{v['id']}",
+            "titulo": f"↩️ Reabrir OS #{v['id']}",
             "cor": "red",
-            "rotulo_confirmar": "↩️ Sim, reabrir na Agenda",
+            "rotulo_confirmar": "↩️ Reabrir na Agenda",
             "resumo_linhas": linhas,
             "vistoria": v,
+        })
+        return {"enfileirado": True, "os_id": v["id"], "total_na_fila": qtd}
+
+    def propor_cadastrar_rastreador(
+        empresa_origem: str,
+        codigo_id: str = "",
+        imei: str = "",
+        modelo: str = "",
+        prestador: str = "",
+    ) -> dict:
+        """Enfileira o cadastro de um novo rastreador no estoque (Na Central ou já Com Prestador)."""
+        cid_s, im_s, mod_s = str(codigo_id or "").strip(), str(imei or "").strip(), str(modelo or "").strip()
+        if not cid_s and not im_s:
+            return {"erro": "Informe pelo menos o ID ou o IMEI do rastreador."}
+        _, emp_final = _resolver_empresa_ia(empresa_origem, empresas)
+        if not emp_final:
+            return {"erro": "Informe a empresa dona do rastreador."}
+        pr_s = str(prestador or "").strip()
+        dest = _resolver_prestador_ia(pr_s, prestadores) if pr_s else PRESTADOR_PADRAO
+        if not dest:
+            return {"erro": f"Prestador '{pr_s}' não encontrado."}
+        com_prest = dest.lower() != PRESTADOR_PADRAO.lower()
+        payload = {
+            "empresa_origem": emp_final,
+            "codigo_id": cid_s or None,
+            "imei": im_s or None,
+            "modelo": mod_s or None,
+            "status": "Com Prestador" if com_prest else "Na Central",
+            "prestador_nome": dest if com_prest else None,
+            "data_transferencia": datetime.now(timezone.utc).isoformat() if com_prest else None,
         }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar a reabertura."}
+        linhas = [
+            ("Empresa", emp_final),
+            ("Rastreador", fmt_identificacao_rastreador(cid_s, im_s, mod_s)),
+            ("Local", f"Com {dest}" if com_prest else "Na Central (AD)"),
+        ]
+        qtd = _enfileirar_acao_ia({
+            "tipo": "cadastrar_rastreador",
+            "titulo": "📡 Cadastrar Rastreador no Estoque",
+            "cor": "green",
+            "rotulo_confirmar": "✅ Cadastrar Rastreador",
+            "resumo_linhas": linhas,
+            "payload": payload,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
 
     def propor_transferir_rastreador(codigo_id: str = "", imei: str = "", prestador_destino: str = "") -> dict:
-        """Prepara (sem alterar ainda) a transferência de um rastreador para um prestador ou devolução para a Central (AD)."""
-        cid_alvo = str(codigo_id or "").strip().lower()
-        im_alvo = str(imei or "").strip().lower()
+        """Enfileira a transferência de um rastreador para um prestador ou devolução para a Central (AD)."""
+        cid_alvo, im_alvo = str(codigo_id or "").strip().lower(), str(imei or "").strip().lower()
         if not cid_alvo and not im_alvo:
             return {"erro": "Informe o ID ou o IMEI do rastreador."}
-
-        todos_r = carregar_rastreadores()
         r_alvo = None
-        for r in todos_r:
+        for r in carregar_rastreadores():
             if (cid_alvo and str(r.get("codigo_id") or "").strip().lower() == cid_alvo) or (
                 im_alvo and str(r.get("imei") or "").strip().lower() == im_alvo
             ):
@@ -10855,44 +11056,393 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         if not r_alvo:
             return {"erro": "Rastreador não encontrado no estoque."}
         if r_alvo.get("status") in ("Instalado", "Defeito"):
-            return {"erro": f"Este rastreador está com status '{r_alvo.get('status')}' e não pode ser transferido."}
-
+            return {"erro": f"Rastreador está com status '{r_alvo.get('status')}'."}
         dest_final = _resolver_prestador_ia(prestador_destino, prestadores)
         if not dest_final:
             return {"erro": f"Prestador '{prestador_destino}' não encontrado ou inativo."}
-
         para_central = dest_final.lower() == PRESTADOR_PADRAO.lower()
         ident = fmt_identificacao_rastreador(r_alvo.get("codigo_id"), r_alvo.get("imei"), r_alvo.get("modelo"))
         linhas = [
-            ("Rastreador", ident),
-            ("Empresa Origem", r_alvo.get("empresa_origem") or "-"),
-            ("De", r_alvo.get("prestador_nome") or "Central (AD)"),
-            ("Para", "Central (AD)" if para_central else dest_final),
+            ("Rastreador", f"{ident} ({r_alvo.get('empresa_origem') or '-'})"),
+            ("Movimentação", f"{r_alvo.get('prestador_nome') or 'Central (AD)'} → {'Central (AD)' if para_central else dest_final}"),
         ]
-        st.session_state["ia_acao_pendente"] = {
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"transf_rast_{r_alvo['id']}",
             "tipo": "transferir_rastreador",
-            "titulo": "↩️ Confirmar Devolução à Central" if para_central else f"⇄ Transferir Rastreador para {dest_final}",
+            "titulo": "↩️ Devolver Rastreador à Central" if para_central else f"⇄ Entregar Rastreador p/ {dest_final}",
             "cor": "purple",
-            "rotulo_confirmar": "↩️ Devolver p/ Central" if para_central else "⇄ Confirmar Entrega",
+            "rotulo_confirmar": "↩️ Devolver" if para_central else "⇄ Confirmar Entrega",
             "resumo_linhas": linhas,
             "rastreador": r_alvo,
             "para_central": para_central,
             "prestador_destino": dest_final,
-        }
-        return {"acao_pendente_criada": True, "mensagem": "Card de confirmação exibido ao usuário para aprovar a transferência."}
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
+
+    def propor_editar_ou_excluir_rastreador(
+        estoque_id: int,
+        acao: str = "editar",
+        novo_codigo_id: str = "",
+        novo_imei: str = "",
+        novo_modelo: str = "",
+        nova_empresa: str = "",
+        novo_status: str = "",
+    ) -> dict:
+        """Enfileira edição (ID, IMEI, modelo, empresa, status como Defeito) ou exclusão de um rastreador do estoque."""
+        rid = int(estoque_id)
+        res = supabase.table("vistorias_rastreadores").select("*").eq("id", rid).limit(1).execute()
+        if not res.data:
+            return {"erro": f"Rastreador #{rid} não encontrado."}
+        r = res.data[0]
+        ident = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"), r.get("modelo"))
+        if "exclu" in normalizar_busca(acao) or "apag" in normalizar_busca(acao):
+            qtd = _enfileirar_acao_ia({
+                "chave_unica": f"del_rast_{rid}",
+                "tipo": "excluir_rastreador",
+                "titulo": f"🗑️ Excluir Rastreador #{rid}",
+                "cor": "red",
+                "rotulo_confirmar": "🗑️ Excluir",
+                "resumo_linhas": [("Rastreador", ident), ("Empresa", r.get("empresa_origem") or "-")],
+                "estoque_id": rid,
+            })
+            return {"enfileirado": True, "total_na_fila": qtd}
+        upd = {}
+        linhas = [("Rastreador", f"#{rid} ({ident})")]
+        if str(novo_codigo_id or "").strip():
+            upd["codigo_id"] = str(novo_codigo_id).strip()
+            linhas.append(("Novo ID", upd["codigo_id"]))
+        if str(novo_imei or "").strip():
+            upd["imei"] = str(novo_imei).strip()
+            linhas.append(("Novo IMEI", upd["imei"]))
+        if str(novo_modelo or "").strip():
+            upd["modelo"] = str(novo_modelo).strip()
+            linhas.append(("Modelo", upd["modelo"]))
+        if str(nova_empresa or "").strip():
+            _, emp_f = _resolver_empresa_ia(nova_empresa, empresas)
+            upd["empresa_origem"] = emp_f
+            linhas.append(("Empresa", emp_f))
+        if str(novo_status or "").strip():
+            st_f = str(novo_status).strip()
+            if st_f not in ("Na Central", "Com Prestador", "Instalado", "Defeito"):
+                return {"erro": "Status deve ser: Na Central, Com Prestador, Instalado ou Defeito."}
+            upd["status"] = st_f
+            if st_f in ("Na Central", "Defeito"):
+                upd["prestador_nome"] = None
+            linhas.append(("Status", st_f))
+        if not upd:
+            return {"erro": "Nenhuma alteração informada."}
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"edit_rast_{rid}",
+            "tipo": "editar_rastreador",
+            "titulo": f"✏️ Editar Rastreador #{rid}",
+            "cor": "purple",
+            "rotulo_confirmar": "✅ Salvar",
+            "resumo_linhas": linhas,
+            "estoque_id": rid,
+            "upd": upd,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
+
+    def propor_cadastrar_empresa(
+        nome: str,
+        categoria_servico: str = "Vistoria",
+        valor_padrao: float = 0.0,
+        tipo_vistoria: str = "",
+        sem_financeiro: bool = False,
+        telefone: str = "",
+    ) -> dict:
+        """Enfileira o cadastro de uma nova empresa parceira no aplicativo."""
+        nome_s = str(nome or "").strip()
+        if not nome_s:
+            return {"erro": "Informe o nome da empresa."}
+        tab_emp, cols_emp = _resolver_tabela_e_colunas("empresas", ("empresas", "vistorias_empresas"))
+        cat_s = "Rastreamento" if "rastre" in normalizar_busca(categoria_servico) else "Vistoria"
+        payload = {"nome": nome_s}
+        linhas = [("Empresa", nome_s), ("Categoria", cat_s)]
+        col_cat = _escolher_coluna(cols_emp, ("categoria_servico",), "categoria_servico")
+        if col_cat:
+            payload[col_cat] = cat_s
+        col_tv = _escolher_coluna(cols_emp, ("tipo_vistoria",), "tipo_vistoria")
+        if col_tv:
+            payload[col_tv] = str(tipo_vistoria or "").strip() or opcoes_por_categoria(cat_s)[0]
+            linhas.append(("Serviço padrão", payload[col_tv]))
+        col_val = _escolher_coluna(cols_emp, ("valor_padrao", "valor", "valor_vistoria"), "valor_padrao")
+        if col_val:
+            payload[col_val] = 0.0 if sem_financeiro else float(valor_padrao or 0.0)
+            linhas.append(("Valor padrão", "Sem cobrança" if sem_financeiro else fmt_moeda(payload[col_val])))
+        col_sf = _escolher_coluna(cols_emp, ("sem_financeiro",), "sem_financeiro")
+        if col_sf:
+            payload[col_sf] = bool(sem_financeiro)
+        tel_s = str(telefone or "").strip()
+        col_tel = _escolher_coluna(cols_emp, ("whatsapp", "telefone", "contato"))
+        if tel_s and col_tel:
+            payload[col_tel] = tel_s
+            linhas.append(("Telefone", tel_s))
+        qtd = _enfileirar_acao_ia({
+            "tipo": "cadastrar_empresa",
+            "titulo": f"🤝 Cadastrar Empresa: {nome_s}",
+            "cor": "green",
+            "rotulo_confirmar": "✅ Cadastrar Empresa",
+            "resumo_linhas": linhas,
+            "tabela": tab_emp,
+            "payload": payload,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
+
+    def propor_editar_ou_excluir_empresa(
+        nome_atual: str,
+        acao: str = "editar",
+        novo_nome: str = "",
+        nova_categoria: str = "",
+        novo_valor_padrao: float = -1.0,
+        novo_tipo_vistoria: str = "",
+        novo_telefone: str = "",
+        sem_financeiro: str = "",
+    ) -> dict:
+        """Enfileira edição ou exclusão de uma empresa parceira existente. sem_financeiro: '', 'sim' ou 'nao'."""
+        emp_obj, emp_nome = _resolver_empresa_ia(nome_atual, empresas)
+        if not emp_obj:
+            return {"erro": f"Empresa '{nome_atual}' não encontrada."}
+        tab_emp, cols_emp = _resolver_tabela_e_colunas("empresas", ("empresas", "vistorias_empresas"))
+        if "exclu" in normalizar_busca(acao) or "apag" in normalizar_busca(acao):
+            qtd = _enfileirar_acao_ia({
+                "chave_unica": f"del_emp_{emp_obj.get('id') or emp_nome}",
+                "tipo": "excluir_empresa",
+                "titulo": f"🗑️ Excluir Empresa: {emp_nome}",
+                "cor": "red",
+                "rotulo_confirmar": "🗑️ Excluir Empresa",
+                "resumo_linhas": [("Empresa", emp_nome)],
+                "tabela": tab_emp,
+                "emp_id": emp_obj.get("id"),
+                "emp_nome": emp_nome,
+            })
+            return {"enfileirado": True, "total_na_fila": qtd}
+
+        upd = {}
+        linhas = [("Empresa", emp_nome)]
+        if str(novo_nome or "").strip():
+            upd["nome"] = str(novo_nome).strip()
+            linhas.append(("Novo nome", upd["nome"]))
+        if str(nova_categoria or "").strip():
+            c_cat = _escolher_coluna(cols_emp, ("categoria_servico",), "categoria_servico")
+            if c_cat:
+                upd[c_cat] = "Rastreamento" if "rastre" in normalizar_busca(nova_categoria) else "Vistoria"
+                linhas.append(("Categoria", upd[c_cat]))
+        if novo_valor_padrao is not None and float(novo_valor_padrao) >= 0:
+            c_val = _escolher_coluna(cols_emp, ("valor_padrao", "valor", "valor_vistoria"))
+            if c_val:
+                upd[c_val] = float(novo_valor_padrao)
+                linhas.append(("Valor padrão", fmt_moeda(float(novo_valor_padrao))))
+        if str(novo_tipo_vistoria or "").strip():
+            c_tv = _escolher_coluna(cols_emp, ("tipo_vistoria",))
+            if c_tv:
+                upd[c_tv] = str(novo_tipo_vistoria).strip()
+                linhas.append(("Serviços", upd[c_tv]))
+        if str(novo_telefone or "").strip():
+            c_tel = _escolher_coluna(cols_emp, ("whatsapp", "telefone", "contato"))
+            if not c_tel:
+                return {"erro": "A tabela de empresas não possui coluna de telefone cadastrada no banco."}
+            upd[c_tel] = str(novo_telefone).strip()
+            linhas.append(("Telefone", upd[c_tel]))
+        sf_norm = normalizar_busca(sem_financeiro)
+        if sf_norm in ("sim", "true", "1", "nao", "false", "0"):
+            c_sf = _escolher_coluna(cols_emp, ("sem_financeiro",))
+            if c_sf:
+                upd[c_sf] = sf_norm in ("sim", "true", "1")
+                linhas.append(("Sem financeiro", "Sim" if upd[c_sf] else "Não"))
+
+        if not upd:
+            return {"erro": "Nenhuma alteração informada para esta empresa."}
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"edit_emp_{emp_obj.get('id') or emp_nome}",
+            "tipo": "editar_empresa",
+            "titulo": f"✏️ Editar Empresa: {emp_nome}",
+            "cor": "purple",
+            "rotulo_confirmar": "✅ Salvar Empresa",
+            "resumo_linhas": linhas,
+            "tabela": tab_emp,
+            "emp_id": emp_obj.get("id"),
+            "emp_nome": emp_nome,
+            "upd": upd,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
+
+    def propor_cadastrar_prestador(
+        nome: str,
+        cpf: str = "",
+        whatsapp: str = "",
+        senha_inicial: str = "",
+        repasse_valor: float = 0.0,
+    ) -> dict:
+        """Enfileira o cadastro de um novo prestador com acesso ao aplicativo (usuário = CPF, senha padrão = 6 primeiros dígitos)."""
+        nome_s = str(nome or "").strip()
+        if not nome_s:
+            return {"erro": "Informe o nome do prestador."}
+        tab_p, cols_p = _resolver_tabela_e_colunas("prestadores", ("prestadores", "vistorias_prestadores"))
+        cpf_limpo = re.sub(r"\D", "", str(cpf or ""))
+        wa_s = str(whatsapp or "").strip()
+        senha_s = str(senha_inicial or "").strip() or (cpf_limpo[:6] if len(cpf_limpo) >= 6 else "")
+        payload = {"nome": nome_s}
+        linhas = [("Prestador", nome_s)]
+        c_at = _escolher_coluna(cols_p, ("ativo",), "ativo")
+        if c_at:
+            payload[c_at] = True
+        c_cpf = _escolher_coluna(cols_p, ("cpf", "usuario", "login"), "cpf")
+        if cpf_limpo and c_cpf:
+            payload[c_cpf] = cpf_limpo
+            linhas.append(("CPF / Login", cpf_limpo))
+        c_wa = _escolher_coluna(cols_p, ("whatsapp", "telefone", "contato"), "whatsapp")
+        if wa_s and c_wa:
+            payload[c_wa] = wa_s
+            linhas.append(("WhatsApp", wa_s))
+        if senha_s:
+            payload.update(_preparar_senha_prestador(senha_s, tab_p, cols_p))
+            linhas.append(("Senha inicial", senha_s))
+        c_rep = _escolher_coluna(cols_p, ("repasse_valor", "repasse_padrao", "valor_repasse"))
+        if repasse_valor and float(repasse_valor) > 0 and c_rep:
+            payload[c_rep] = float(repasse_valor)
+            linhas.append(("Repasse padrão", fmt_moeda(float(repasse_valor))))
+        qtd = _enfileirar_acao_ia({
+            "tipo": "cadastrar_prestador",
+            "titulo": f"👷 Cadastrar Prestador: {nome_s}",
+            "cor": "green",
+            "rotulo_confirmar": "✅ Cadastrar Prestador",
+            "resumo_linhas": linhas,
+            "tabela": tab_p,
+            "payload": payload,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
+
+    def propor_editar_prestador(
+        nome_atual: str,
+        novo_nome: str = "",
+        novo_whatsapp: str = "",
+        novo_cpf: str = "",
+        nova_senha: str = "",
+        novo_repasse_valor: float = -1.0,
+        ativo: str = "",
+    ) -> dict:
+        """Enfileira edição de dados de um prestador (telefone/WhatsApp, nome, CPF, senha, repasse ou ativar/desativar)."""
+        alvo_norm = normalizar_busca(nome_atual)
+        p_obj = None
+        for p in prestadores:
+            pn = normalizar_busca(p.get("nome") or "")
+            if pn == alvo_norm or (alvo_norm and alvo_norm in pn):
+                p_obj = p
+                break
+        if not p_obj:
+            return {"erro": f"Prestador '{nome_atual}' não encontrado."}
+        tab_p, cols_p = _resolver_tabela_e_colunas("prestadores", ("prestadores", "vistorias_prestadores"))
+        upd = {}
+        p_nome = (p_obj.get("nome") or "").strip()
+        linhas = [("Prestador", p_nome)]
+        if str(novo_nome or "").strip():
+            upd["nome"] = str(novo_nome).strip()
+            linhas.append(("Novo nome", upd["nome"]))
+        if str(novo_whatsapp or "").strip():
+            c_wa = _escolher_coluna(cols_p, ("whatsapp", "telefone", "contato"), "whatsapp")
+            if c_wa:
+                upd[c_wa] = str(novo_whatsapp).strip()
+                linhas.append(("WhatsApp / Telefone", upd[c_wa]))
+        cpf_l = re.sub(r"\D", "", str(novo_cpf or ""))
+        if cpf_l:
+            c_cpf = _escolher_coluna(cols_p, ("cpf", "usuario", "login"))
+            if c_cpf:
+                upd[c_cpf] = cpf_l
+                linhas.append(("CPF / Login", cpf_l))
+        if str(nova_senha or "").strip():
+            upd.update(_preparar_senha_prestador(nova_senha, tab_p, cols_p))
+            linhas.append(("Nova senha", str(nova_senha).strip()))
+        if novo_repasse_valor is not None and float(novo_repasse_valor) >= 0:
+            c_rep = _escolher_coluna(cols_p, ("repasse_valor", "repasse_padrao", "valor_repasse"))
+            if c_rep:
+                upd[c_rep] = float(novo_repasse_valor)
+                linhas.append(("Repasse padrão", fmt_moeda(float(novo_repasse_valor))))
+        at_norm = normalizar_busca(ativo)
+        if at_norm in ("sim", "true", "1", "ativo", "nao", "false", "0", "inativo"):
+            c_at = _escolher_coluna(cols_p, ("ativo",), "ativo")
+            if c_at:
+                upd[c_at] = at_norm in ("sim", "true", "1", "ativo")
+                linhas.append(("Status", "Ativo" if upd[c_at] else "Inativo"))
+        if not upd:
+            return {"erro": "Nenhuma alteração informada para este prestador."}
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"edit_prest_{p_obj.get('id') or p_nome}",
+            "tipo": "editar_prestador",
+            "titulo": f"✏️ Editar Prestador: {p_nome}",
+            "cor": "purple",
+            "rotulo_confirmar": "✅ Salvar Prestador",
+            "resumo_linhas": linhas,
+            "tabela": tab_p,
+            "prest_id": p_obj.get("id"),
+            "prest_nome": p_nome,
+            "upd": upd,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
+
+    def propor_gerenciar_feriado(data_iso: str, acao: str = "adicionar", descricao: str = "", fechado: bool = True) -> dict:
+        """Enfileira adicionar ou remover um feriado no calendário. acao: 'adicionar' ou 'remover'."""
+        dt = _parse_data_iso_estrita(data_iso)
+        if not dt:
+            return {"erro": "Data inválida. Use YYYY-MM-DD."}
+        tab_f, cols_f = _resolver_tabela_e_colunas("feriados", ("feriados", "vistorias_feriados"))
+        c_dt = _escolher_coluna(cols_f, ("data", "data_feriado"), "data")
+        if "remov" in normalizar_busca(acao) or "exclu" in normalizar_busca(acao):
+            qtd = _enfileirar_acao_ia({
+                "chave_unica": f"del_fer_{dt.isoformat()}",
+                "tipo": "remover_feriado",
+                "titulo": f"🗑️ Remover Feriado ({dt.strftime('%d/%m/%Y')})",
+                "cor": "red",
+                "rotulo_confirmar": "🗑️ Remover Feriado",
+                "resumo_linhas": [("Data", dt.strftime("%d/%m/%Y"))],
+                "tabela": tab_f,
+                "col_data": c_dt,
+                "data_iso": dt.isoformat(),
+            })
+            return {"enfileirado": True, "total_na_fila": qtd}
+        payload = {c_dt: dt.isoformat()}
+        c_desc = _escolher_coluna(cols_f, ("descricao", "nome"), "descricao")
+        desc_s = str(descricao or "").strip() or "Feriado"
+        if c_desc:
+            payload[c_desc] = desc_s
+        c_bl = _escolher_coluna(cols_f, ("fechado", "bloqueado", "sem_atendimento"))
+        if c_bl:
+            payload[c_bl] = bool(fechado)
+        qtd = _enfileirar_acao_ia({
+            "chave_unica": f"add_fer_{dt.isoformat()}",
+            "tipo": "adicionar_feriado",
+            "titulo": f"📅 Cadastrar Feriado ({dt.strftime('%d/%m/%Y')})",
+            "cor": "green",
+            "rotulo_confirmar": "✅ Cadastrar Feriado",
+            "resumo_linhas": [("Data", dt.strftime("%d/%m/%Y")), ("Descrição", desc_s), ("Expediente", "Fechado" if fechado else "Aberto")],
+            "tabela": tab_f,
+            "payload": payload,
+        })
+        return {"enfileirado": True, "total_na_fila": qtd}
 
     ferramentas = [
         consultar_horarios_livres,
         buscar_agendamentos,
         buscar_os_concluidas,
+        resumo_financeiro,
         consultar_estoque_rastreadores,
+        listar_empresas,
+        listar_prestadores,
+        listar_feriados,
         propor_agendamento,
         propor_editar_ou_reagendar_agendamento,
         propor_cancelar_ou_frustrada,
         propor_finalizar_os,
         propor_editar_os_concluida,
         propor_reabrir_os,
+        propor_cadastrar_rastreador,
         propor_transferir_rastreador,
+        propor_editar_ou_excluir_rastreador,
+        propor_cadastrar_empresa,
+        propor_editar_ou_excluir_empresa,
+        propor_cadastrar_prestador,
+        propor_editar_prestador,
+        propor_gerenciar_feriado,
     ]
     return ferramentas, {fn.__name__: fn for fn in ferramentas}
 
@@ -10908,51 +11458,39 @@ def _executar_acao_ia(acao: dict) -> tuple:
             payload = dict(acao["payload"])
             conflito = verificar_conflito_horario(payload["data_agendamento"], payload["hora_agendamento"])
             if conflito:
-                return False, f"Horário ocupado agora por {conflito.get('empresa_nome')} — {conflito.get('veiculo')}."
+                return False, f"Horário {payload['hora_agendamento']} ocupado ({conflito.get('veiculo')})."
             ev_id, err_g = gcal_criar_evento(payload, mapa_empresas=mapa_empresas)
             payload["google_event_id"] = ev_id
             ins = supabase.table("agendamentos").insert(payload).execute()
             novo_id = ins.data[0]["id"] if ins.data else ""
             limpar_cache_agendamentos()
-            aviso_g = f" (Aviso Google Agenda: {err_g})" if err_g else ""
-            return True, f"Agendamento #{novo_id} salvo para {fmt_data_br(payload['data_agendamento'])} às {payload['hora_agendamento']}!{aviso_g}"
+            aviso_g = f" (Google Agenda: {err_g})" if err_g else ""
+            return True, f"Agendamento #{novo_id} ({payload['veiculo']}) salvo p/ {fmt_data_br(payload['data_agendamento'])} às {payload['hora_agendamento']}.{aviso_g}"
 
         if tipo == "editar_agendamento":
             ag = acao["ag"]
             upd = dict(acao["upd"])
             if acao.get("mudou_dh"):
-                conflito = verificar_conflito_horario(
-                    upd["data_agendamento"],
-                    upd["hora_agendamento"],
-                    ignorar_id=ag["id"],
-                )
+                conflito = verificar_conflito_horario(upd["data_agendamento"], upd["hora_agendamento"], ignorar_id=ag["id"])
                 if conflito:
-                    return False, f"O novo horário acabou de ser ocupado ({conflito.get('empresa_nome')})."
+                    return False, f"OS #{ag['id']}: horário {upd['hora_agendamento']} ocupado ({conflito.get('veiculo')})."
             ag_final = {**ag, **upd}
             if ag.get("google_event_id") or ag_final.get("status") == "Agendada":
-                ev_id, _ = gcal_atualizar_evento(
-                    ag.get("google_event_id"),
-                    ag_final,
-                    mapa_empresas=mapa_empresas,
-                    concluida=False,
-                )
+                ev_id, _ = gcal_atualizar_evento(ag.get("google_event_id"), ag_final, mapa_empresas=mapa_empresas, concluida=False)
                 if ev_id:
                     upd["google_event_id"] = ev_id
             supabase.table("agendamentos").update(upd).eq("id", ag["id"]).execute()
             limpar_cache_agendamentos()
             if acao.get("mudou_dh"):
                 msg_wa = mensagem_reagendamento_whatsapp(
-                    ag_final.get("cliente_nome", ""),
-                    acao.get("cat_emp", "Vistoria"),
-                    ag_final.get("tipo_servico", ""),
-                    ag_final.get("veiculo", ""),
-                    ag_final.get("placa", ""),
-                    ag_final.get("data_agendamento", ""),
+                    ag_final.get("cliente_nome", ""), acao.get("cat_emp", "Vistoria"),
+                    ag_final.get("tipo_servico", ""), ag_final.get("veiculo", ""),
+                    ag_final.get("placa", ""), ag_final.get("data_agendamento", ""),
                     normalizar_hora(ag_final.get("hora_agendamento")),
                 )
                 st.session_state.aviso_wa_acao = {
                     "tipo": "reagendamento",
-                    "titulo": f"🔄 Reagendado para {fmt_data_br(ag_final.get('data_agendamento'))} às {normalizar_hora(ag_final.get('hora_agendamento'))}",
+                    "titulo": f"🔄 OS #{ag['id']} reagendada p/ {fmt_data_br(ag_final.get('data_agendamento'))} às {normalizar_hora(ag_final.get('hora_agendamento'))}",
                     "subtitulo": "Toque abaixo para avisar o cliente no WhatsApp:",
                     "url": link_whatsapp_com_fallback(ag_final.get("cliente_whatsapp", ""), msg_wa),
                     "rotulo": "💬 Avisar Reagendamento no WhatsApp",
@@ -10962,60 +11500,26 @@ def _executar_acao_ia(acao: dict) -> tuple:
                 tel_p = (p_obj.get("whatsapp") or "").strip() if p_obj else ""
                 st.session_state.aviso_wa_acao = {
                     "tipo": "reagendamento",
-                    "titulo": f"⇄ OS transferida para {ag_final.get('prestador_nome')}",
+                    "titulo": f"⇄ OS #{ag['id']} transferida para {ag_final.get('prestador_nome')}",
                     "subtitulo": "Toque abaixo para avisar o prestador no WhatsApp:",
                     "url": link_whatsapp_com_fallback(tel_p, mensagem_transferencia_prestador(ag_final.get("prestador_nome"), ag_final)),
                     "rotulo": f"💬 Avisar {ag_final.get('prestador_nome')} no WhatsApp",
                 }
-            return True, f"Agendamento #{ag['id']} atualizado com sucesso!"
+            return True, f"OS #{ag['id']} ({ag_final.get('veiculo') or ''}) atualizada."
 
         if tipo == "frustrada":
             ag = acao["ag"]
             gcal_excluir_evento(ag.get("google_event_id"))
-            supabase.table("agendamentos").update(
-                {"status": "Frustrada", "observacao": acao["motivo"], "google_event_id": None}
-            ).eq("id", ag["id"]).execute()
+            supabase.table("agendamentos").update({"status": "Frustrada", "observacao": acao["motivo"], "google_event_id": None}).eq("id", ag["id"]).execute()
             limpar_cache_agendamentos()
-            msg_wa = mensagem_cancelamento_whatsapp(
-                ag.get("cliente_nome", ""),
-                acao.get("cat_emp", "Vistoria"),
-                ag.get("tipo_servico", ""),
-                ag.get("veiculo", ""),
-                ag.get("placa", ""),
-                ag.get("data_agendamento", ""),
-                normalizar_hora(ag.get("hora_agendamento")),
-            )
-            st.session_state.aviso_wa_acao = {
-                "tipo": "cancelamento",
-                "titulo": f"❌ Agendamento #{ag['id']} marcado como Frustrada",
-                "subtitulo": "Horário liberado. Toque abaixo para avisar o cliente no WhatsApp:",
-                "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa),
-                "rotulo": "💬 Avisar Cancelamento no WhatsApp",
-            }
-            return True, f"Agendamento #{ag['id']} marcado como Frustrada e horário liberado!"
+            return True, f"OS #{ag['id']} marcada como Frustrada."
 
         if tipo == "excluir_agendamento":
             ag = acao["ag"]
             gcal_excluir_evento(ag.get("google_event_id"))
             supabase.table("agendamentos").delete().eq("id", ag["id"]).execute()
             limpar_cache_agendamentos()
-            msg_wa = mensagem_cancelamento_whatsapp(
-                ag.get("cliente_nome", ""),
-                acao.get("cat_emp", "Vistoria"),
-                ag.get("tipo_servico", ""),
-                ag.get("veiculo", ""),
-                ag.get("placa", ""),
-                ag.get("data_agendamento", ""),
-                normalizar_hora(ag.get("hora_agendamento")),
-            )
-            st.session_state.aviso_wa_acao = {
-                "tipo": "cancelamento",
-                "titulo": f"🗑️ Agendamento #{ag['id']} excluído",
-                "subtitulo": "Toque abaixo para avisar o cliente no WhatsApp:",
-                "url": link_whatsapp_com_fallback(ag.get("cliente_whatsapp", ""), msg_wa),
-                "rotulo": "💬 Avisar Cancelamento no WhatsApp",
-            }
-            return True, f"Agendamento #{ag['id']} excluído do app e do Google Agenda!"
+            return True, f"OS #{ag['id']} excluída."
 
         if tipo == "finalizar_os":
             ag = acao["ag"]
@@ -11024,34 +11528,27 @@ def _executar_acao_ia(acao: dict) -> tuple:
             res_ins = supabase.table("vistorias").insert(payload).execute()
             os_criada_id = res_ins.data[0]["id"] if res_ins.data else None
             if r_sel:
-                supabase.table("vistorias_rastreadores").update(
-                    {
-                        "status": "Instalado",
-                        "vistoria_id": os_criada_id,
-                        "placa_veiculo": payload["placa"],
-                        "cliente_nome": payload["cliente_nome"],
-                        "data_instalacao": datetime.now(timezone.utc).isoformat(),
-                    }
-                ).eq("id", r_sel["id"]).execute()
+                supabase.table("vistorias_rastreadores").update({
+                    "status": "Instalado",
+                    "vistoria_id": os_criada_id,
+                    "placa_veiculo": payload["placa"],
+                    "cliente_nome": payload["cliente_nome"],
+                    "data_instalacao": datetime.now(timezone.utc).isoformat(),
+                }).eq("id", r_sel["id"]).execute()
                 limpar_cache_rastreadores()
             supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", ag["id"]).execute()
             if ag.get("google_event_id"):
                 gcal_atualizar_evento(ag["google_event_id"], ag, mapa_empresas=mapa_empresas, concluida=True)
             limpar_cache_agendamentos()
             limpar_cache_vistorias()
-            extra_r = (
-                f" • Rastreador {fmt_identificacao_rastreador(r_sel.get('codigo_id'), r_sel.get('imei'))} baixado"
-                if r_sel
-                else ""
-            )
-            return True, f"OS #{os_criada_id} finalizada com sucesso{extra_r}!"
+            return True, f"OS #{os_criada_id} finalizada."
 
         if tipo == "editar_os":
             os_id = acao["os_id"]
             supabase.table("vistorias").update(acao["upd"]).eq("id", os_id).execute()
             limpar_cache_vistorias()
             st.session_state.pdfs_prontos.pop(os_id, None)
-            return True, f"OS #{os_id} atualizada com sucesso!"
+            return True, f"OS #{os_id} atualizada."
 
         if tipo == "reabrir_os":
             v = acao["vistoria"]
@@ -11064,29 +11561,81 @@ def _executar_acao_ia(acao: dict) -> tuple:
             supabase.table("vistorias").delete().eq("id", v["id"]).execute()
             limpar_cache_agendamentos()
             limpar_cache_vistorias()
-            return True, f"OS #{v['id']} desfeita e agendamento #{ag_id} reaberto na Agenda!"
+            return True, f"OS #{v['id']} reaberta na Agenda."
+
+        if tipo == "cadastrar_rastreador":
+            supabase.table("vistorias_rastreadores").insert(acao["payload"]).execute()
+            limpar_cache_rastreadores()
+            return True, "Rastreador cadastrado no estoque."
 
         if tipo == "transferir_rastreador":
             r = acao["rastreador"]
             ident = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"))
             if acao.get("para_central"):
                 upd = {"status": "Na Central", "prestador_nome": None, "data_transferencia": None}
-                msg_ok = f"Rastreador ({ident}) devolvido para a Central (AD)!"
+                msg_ok = f"Rastreador ({ident}) devolvido p/ Central."
             else:
                 dest = acao["prestador_destino"]
-                upd = {
-                    "status": "Com Prestador",
-                    "prestador_nome": dest,
-                    "data_transferencia": datetime.now(timezone.utc).isoformat(),
-                }
-                msg_ok = f"Rastreador ({ident}) entregue para {dest}!"
+                upd = {"status": "Com Prestador", "prestador_nome": dest, "data_transferencia": datetime.now(timezone.utc).isoformat()}
+                msg_ok = f"Rastreador ({ident}) entregue p/ {dest}."
             supabase.table("vistorias_rastreadores").update(upd).eq("id", r["id"]).execute()
             limpar_cache_rastreadores()
             return True, msg_ok
 
+        if tipo == "editar_rastreador":
+            supabase.table("vistorias_rastreadores").update(acao["upd"]).eq("id", acao["estoque_id"]).execute()
+            limpar_cache_rastreadores()
+            return True, f"Rastreador #{acao['estoque_id']} atualizado."
+
+        if tipo == "excluir_rastreador":
+            supabase.table("vistorias_rastreadores").delete().eq("id", acao["estoque_id"]).execute()
+            limpar_cache_rastreadores()
+            return True, f"Rastreador #{acao['estoque_id']} excluído."
+
+        if tipo == "cadastrar_empresa":
+            supabase.table(acao["tabela"]).insert(acao["payload"]).execute()
+            _limpar_cache_seguro("limpar_cache_empresas", carregar_empresas)
+            return True, f"Empresa '{acao['payload']['nome']}' cadastrada."
+
+        if tipo == "editar_empresa":
+            q = supabase.table(acao["tabela"]).update(acao["upd"])
+            q = q.eq("id", acao["emp_id"]) if acao.get("emp_id") is not None else q.eq("nome", acao["emp_nome"])
+            q.execute()
+            _limpar_cache_seguro("limpar_cache_empresas", carregar_empresas)
+            return True, f"Empresa '{acao['emp_nome']}' atualizada."
+
+        if tipo == "excluir_empresa":
+            q = supabase.table(acao["tabela"]).delete()
+            q = q.eq("id", acao["emp_id"]) if acao.get("emp_id") is not None else q.eq("nome", acao["emp_nome"])
+            q.execute()
+            _limpar_cache_seguro("limpar_cache_empresas", carregar_empresas)
+            return True, f"Empresa '{acao['emp_nome']}' excluída."
+
+        if tipo == "cadastrar_prestador":
+            supabase.table(acao["tabela"]).insert(acao["payload"]).execute()
+            _limpar_cache_seguro("limpar_cache_prestadores", carregar_prestadores)
+            return True, f"Prestador '{acao['payload']['nome']}' cadastrado."
+
+        if tipo == "editar_prestador":
+            q = supabase.table(acao["tabela"]).update(acao["upd"])
+            q = q.eq("id", acao["prest_id"]) if acao.get("prest_id") is not None else q.eq("nome", acao["prest_nome"])
+            q.execute()
+            _limpar_cache_seguro("limpar_cache_prestadores", carregar_prestadores)
+            return True, f"Prestador '{acao['prest_nome']}' atualizado."
+
+        if tipo == "adicionar_feriado":
+            supabase.table(acao["tabela"]).insert(acao["payload"]).execute()
+            _limpar_cache_seguro("limpar_cache_feriados", carregar_feriados)
+            return True, "Feriado cadastrado."
+
+        if tipo == "remover_feriado":
+            supabase.table(acao["tabela"]).delete().eq(acao["col_data"], acao["data_iso"]).execute()
+            _limpar_cache_seguro("limpar_cache_feriados", carregar_feriados)
+            return True, f"Feriado {fmt_data_br(acao['data_iso'])} removido."
+
         return False, "Ação desconhecida."
     except Exception as e:
-        return False, f"Erro ao executar ação: {e}"
+        return False, f"Erro ({tipo}): {e}"
 
 
 @st.cache_resource(show_spinner=False)
@@ -11112,31 +11661,31 @@ def _chamar_assistente_gemini(
     except ImportError:
         return "⚠️ A biblioteca `google-genai` não está instalada no `requirements.txt`."
 
-    modelo_cfg = str(st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash").strip()
+    modelo_cfg = str(st.secrets.get("GEMINI_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite").strip()
     modelos_tentar = [modelo_cfg]
-    if "gemini-2.5-flash" not in modelos_tentar:
-        modelos_tentar.append("gemini-2.5-flash")
+    for fb in ("gemini-3.5-flash-lite", "gemini-4-hydrogen"):
+        if fb not in modelos_tentar:
+            modelos_tentar.append(fb)
 
     ferramentas, mapa_funcoes = _construir_ferramentas_ia(ctx)
     agora = agora_br()
-    lista_emp_txt = ", ".join(
-        f"{e.get('nome')} ({e.get('categoria_servico') or 'Vistoria'})"
-        for e in ctx["empresas"]
-    )
+    lista_emp_txt = ", ".join(f"{e.get('nome')} ({e.get('categoria_servico') or 'Vistoria'})" for e in ctx["empresas"])
     lista_prest_txt = ", ".join(listar_nomes_prestadores(ctx["prestadores"]))
 
     system_prompt = (
-        "Você é o Assistente do Controle de Vistorias da AD Rastreamento Veicular. "
-        "Responda em português do Brasil, de forma muito breve e direta.\n"
+        "Você é o Assistente Completo do aplicativo Controle de Vistorias da AD Rastreamento Veicular. "
+        "Responda sempre em português do Brasil, de forma curta, direta e fiel ao que o usuário pedir.\n"
         f"Hoje no Brasil: {DIAS_SEMANA_COMPLETO[agora.weekday()]}, {agora.strftime('%d/%m/%Y %H:%M')} (ISO: {agora.date().isoformat()}).\n"
         f"Empresas: {lista_emp_txt or 'nenhuma'}.\n"
         f"Prestadores ativos: {lista_prest_txt}.\n"
-        "Regras:\n"
-        "- Seg a sáb, blocos de 1h30 (07:00-16:00 padrão; extras 16:00-22:00). Almoço 11:30-13:00, domingos e feriados bloqueados.\n"
-        "- Rastreadores são travados por empresa.\n"
-        "- Consulte o banco com as ferramentas antes de afirmar horários ou IDs.\n"
-        "- Para alterar, agendar, cancelar, frustrar, finalizar ou transferir, chame sempre a ferramenta 'propor_*' e peça para o usuário confirmar no card abaixo.\n"
-        "- Se receber áudio, comece a resposta com uma linha curta '🎤 Entendi: ...' e em seguida dê o resultado."
+        "REGRAS OBRIGATÓRIAS:\n"
+        "1. Expediente seg-sáb, blocos de 1h30 (07:00-16:00 padrão; extras 16:00-22:00). Almoço 11:30-13:00, domingos e feriados fechados são bloqueados.\n"
+        "2. Sempre consulte o banco com as ferramentas antes de responder sobre OS, atrasadas, horários, estoque, financeiro, empresas ou prestadores.\n"
+        "3. OPERAÇÕES EM LOTE (CRÍTICO): se o usuário pedir para atualizar, reagendar, cancelar, finalizar ou pagar TODAS ou VÁRIAS OS, chame a ferramenta 'propor_*' UMA VEZ PARA CADA OS na mesma resposta. Nunca deixe só a primeira ou só a última.\n"
+        "4. Se o usuário pedir para reagendar várias OS para uma data sem dizer os horários individuais, consulte os horários livres daquela data e distribua cada OS em um horário livre diferente (em blocos de 1h30). Se faltarem horários no dia, enfileire todas que couberem e avise quantas faltaram.\n"
+        "5. Você tem ferramentas completas para TUDO: agenda, OS, financeiro, estoque de rastreadores, empresas (cadastrar/editar/excluir), prestadores (cadastrar/editar telefone/CPF/senha/repasse) e feriados. Use-as exatamente como o usuário pedir.\n"
+        "6. Nunca afirme que já gravou no banco; diga que enfileirou tudo no card de confirmação abaixo para o usuário clicar em Confirmar.\n"
+        "7. Se receber áudio, comece com uma linha curta '🎤 Entendi: ...' e em seguida dê a resposta."
     )
 
     contents = []
@@ -11148,54 +11697,35 @@ def _chamar_assistente_gemini(
 
     if audio_bytes:
         partes_user = [
-            types.Part.from_text(
-                text="Ouça o comando de voz em português do Brasil, use as ferramentas se precisar e responda de forma direta."
-            ),
+            types.Part.from_text(text="Ouça o comando de voz em português do Brasil, execute todas as ferramentas necessárias e responda de forma direta."),
             types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime or "audio/wav"),
         ]
     else:
         partes_user = [types.Part.from_text(text=prompt_usuario)]
     contents.append(types.Content(role="user", parts=partes_user))
 
-    def _montar_config(mod_nome: str, usar_thinking: bool = True):
-        kw = {
-            "system_instruction": system_prompt,
-            "tools": ferramentas,
-            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
-            "temperature": 0.1,
-        }
-        if usar_thinking:
-            try:
-                if "2.5" in mod_nome.lower():
-                    kw["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-                else:
-                    kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-            except Exception:
-                pass
-        return types.GenerateContentConfig(**kw)
+    config = types.GenerateContentConfig(
+        system_instruction=system_prompt,
+        tools=ferramentas,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        temperature=0.1,
+    )
 
     def _gerar(contents_atuais):
         ultimo_erro = None
         for mod in modelos_tentar:
-            for tentar_thinking in (True, False):
-                try:
-                    return client.models.generate_content(
-                        model=mod,
-                        contents=contents_atuais,
-                        config=_montar_config(mod, usar_thinking=tentar_thinking),
-                    )
-                except Exception as err:
-                    ultimo_erro = err
-                    err_low = str(err).lower()
-                    if tentar_thinking and ("thinking" in err_low or "400" in err_low or "invalid" in err_low):
-                        continue
-                    if ("not found" in err_low or "404" in err_low or "not supported" in err_low) and mod != modelos_tentar[-1]:
-                        break
-                    raise err
+            try:
+                return client.models.generate_content(model=mod, contents=contents_atuais, config=config)
+            except Exception as err:
+                ultimo_erro = err
+                err_low = str(err).lower()
+                if ("not found" in err_low or "404" in err_low or "not supported" in err_low or "no longer available" in err_low) and mod != modelos_tentar[-1]:
+                    continue
+                raise err
         raise ultimo_erro
 
     try:
-        for _ in range(4):
+        for _ in range(8):
             resp = _gerar(contents)
             chamadas = list(resp.function_calls or [])
             if not chamadas:
@@ -11236,8 +11766,9 @@ def _chamar_assistente_gemini(
     except Exception as e:
         return f"⚠️ Não consegui falar com o Assistente IA agora: {e}"
 
-    if st.session_state.get("ia_acao_pendente"):
-        return "Preparei a ação abaixo. Confira os dados e toque em **Confirmar** ou **Cancelar**."
+    fila_pend = st.session_state.get("ia_acoes_pendentes") or []
+    if fila_pend:
+        return f"Preparei **{len(fila_pend)} ação(ões)** abaixo. Confira e toque em **Confirmar** para aplicar todas de uma vez."
     return "Concluí a consulta, mas não consegui montar a resposta. Tente novamente."
 
 
@@ -11245,7 +11776,7 @@ def tela_assistente_ia():
     mostrar_aviso_pendente()
 
     st.session_state.setdefault("ia_mensagens", [])
-    st.session_state.setdefault("ia_acao_pendente", None)
+    st.session_state.setdefault("ia_acoes_pendentes", [])
     st.session_state.setdefault("ia_audio_key", 0)
 
     c_tit, c_lmp = st.columns([3.2, 1.3])
@@ -11257,10 +11788,10 @@ def tela_assistente_ia():
             "🧹 Limpar",
             key="btn_ia_limpar",
             use_container_width=True,
-            disabled=(not st.session_state.ia_mensagens and not st.session_state.ia_acao_pendente),
+            disabled=(not st.session_state.ia_mensagens and not st.session_state.ia_acoes_pendentes),
         ):
             st.session_state.ia_mensagens = []
-            st.session_state.ia_acao_pendente = None
+            st.session_state.ia_acoes_pendentes = []
             st.session_state.ia_audio_key += 1
             st.rerun()
 
@@ -11299,6 +11830,12 @@ def tela_assistente_ia():
             color: var(--muted);
             margin: 2px 0 4px 2px;
         }
+        .ia-lote-item {
+            border-top: 1px dashed var(--border);
+            padding-top: 6px;
+            margin-top: 6px;
+        }
+        .ia-lote-item:first-child { border-top: none; padding-top: 0; margin-top: 0; }
         </style>
         """
     )
@@ -11307,10 +11844,11 @@ def tela_assistente_ia():
         render_html(
             """
             <div class="cv-card">
-                <div class="cv-card-title">Fale ou digite sobre a agenda, OS ou estoque</div>
+                <div class="cv-card-title">Controle total do aplicativo por voz ou texto</div>
                 <div class="cv-card-sub">
-                    Grave no microfone, pare para ouvir/pausar e toque em <strong>➤</strong> para enviar.<br>
-                    Toda alteração pede sua confirmação antes de gravar no banco.
+                    Peça qualquer coisa: consultar ou reagendar todas as OS atrasadas, agendar, editar telefone/endereço,
+                    finalizar OS, ver financeiro, cadastrar/editar empresas, prestadores, estoque e feriados.<br>
+                    Grave no microfone, pare e toque em <strong>➤</strong> para enviar.
                 </div>
             </div>
             """
@@ -11323,7 +11861,7 @@ def tela_assistente_ia():
                 st.rerun()
         with qs2:
             if st.button("⚠️ Ver atrasadas", key="ia_sug_1", use_container_width=True):
-                st.session_state["ia_prompt_rapido"] = "Liste os agendamentos atrasados ou pendentes de hoje."
+                st.session_state["ia_prompt_rapido"] = "Liste todas as OS atrasadas com ID, empresa, veículo, placa e horário."
                 st.rerun()
 
     for m in st.session_state.ia_mensagens:
@@ -11333,47 +11871,64 @@ def tela_assistente_ia():
         else:
             render_html(f'<div class="ia-wrap-bot"><div class="ia-bubble-bot">{txt_html}</div></div>')
 
-    acao_p = st.session_state.get("ia_acao_pendente")
-    if acao_p:
-        with st.container(border=True):
-            linhas_html = "".join(
-                f'<div style="font-size:0.84rem;margin:2px 0;"><strong>{esc(k)}:</strong> {esc(v)}</div>'
-                for k, v in (acao_p.get("resumo_linhas") or [])
+    acoes_p = st.session_state.get("ia_acoes_pendentes") or []
+    if acoes_p:
+        qtd_a = len(acoes_p)
+        titulo_card = acoes_p[0].get("titulo") if qtd_a == 1 else f"📋 Confirmar {qtd_a} ações em lote"
+        rotulo_ok = (acoes_p[0].get("rotulo_confirmar") or "✅ Confirmar") if qtd_a == 1 else f"✅ Confirmar Tudo ({qtd_a})"
+        cor_a = acoes_p[0].get("cor", "green") if qtd_a == 1 else "green"
+
+        blocos_html = []
+        for idx, ac in enumerate(acoes_p, start=1):
+            cab = f'<div style="font-size:0.86rem;font-weight:800;margin-bottom:2px;">{idx}. {esc(ac.get("titulo") or "")}</div>' if qtd_a > 1 else ""
+            linhas_h = "".join(
+                f'<div style="font-size:0.83rem;margin:1px 0;"><strong>{esc(k)}:</strong> {esc(v)}</div>'
+                for k, v in (ac.get("resumo_linhas") or [])
             )
+            blocos_html.append(f'<div class="ia-lote-item">{cab}{linhas_h}</div>')
+
+        with st.container(border=True):
             render_html(
                 f"""
                 <span class="cv-confirm-marker" style="display:none;"></span>
-                <div class="cv-confirm-title">{esc(acao_p.get('titulo') or 'Confirmar ação')}</div>
-                <div style="margin:6px 0 10px 0;color:var(--confirm-text);">{linhas_html}</div>
+                <div class="cv-confirm-title">{esc(titulo_card)}</div>
+                <div style="margin:6px 0 10px 0;color:var(--confirm-text);">{"".join(blocos_html)}</div>
                 """
             )
             cb_ok, cb_no = st.columns(2)
             with cb_ok:
                 render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                cor_a = acao_p.get("cor", "green")
                 if cor_a == "red":
                     render_html('<span class="marker-red marker-hidden"></span>')
                 elif cor_a == "green":
                     render_html('<span class="marker-green marker-hidden"></span>')
                 if st.button(
-                    acao_p.get("rotulo_confirmar") or "✅ Confirmar",
+                    rotulo_ok,
                     key="btn_ia_conf_ok",
                     type="primary" if cor_a == "purple" else "secondary",
                     use_container_width=True,
                 ):
-                    ok_exec, msg_exec = _executar_acao_ia(acao_p)
-                    st.session_state.ia_acao_pendente = None
-                    if ok_exec:
-                        st.session_state.aviso_sucesso = msg_exec
-                        st.session_state.ia_mensagens.append({"role": "assistant", "text": f"✅ {msg_exec}"})
+                    oks, erros = [], []
+                    for ac in acoes_p:
+                        ok_i, msg_i = _executar_acao_ia(ac)
+                        (oks if ok_i else erros).append(msg_i)
+                    st.session_state.ia_acoes_pendentes = []
+                    resumo_exec = []
+                    if oks:
+                        resumo_exec.append("✅ " + "\n✅ ".join(oks))
+                    if erros:
+                        resumo_exec.append("⚠️ " + "\n⚠️ ".join(erros))
+                    txt_final = "\n".join(resumo_exec)
+                    if oks and not erros:
+                        st.session_state.aviso_sucesso = f"{len(oks)} ação(ões) concluída(s) com sucesso!"
                     else:
-                        st.session_state.aviso_alerta = msg_exec
-                        st.session_state.ia_mensagens.append({"role": "assistant", "text": f"⚠️ Não foi possível concluir: {msg_exec}"})
+                        st.session_state.aviso_alerta = f"{len(oks)} concluída(s) • {len(erros)} erro(s)."
+                    st.session_state.ia_mensagens.append({"role": "assistant", "text": txt_final})
                     st.rerun()
             with cb_no:
-                if st.button("✖ Cancelar", key="btn_ia_conf_nao", use_container_width=True):
-                    st.session_state.ia_acao_pendente = None
-                    st.session_state.ia_mensagens.append({"role": "assistant", "text": "Ação cancelada. Nada foi alterado no sistema."})
+                if st.button("✖ Cancelar" if qtd_a == 1 else "✖ Cancelar Tudo", key="btn_ia_conf_nao", use_container_width=True):
+                    st.session_state.ia_acoes_pendentes = []
+                    st.session_state.ia_mensagens.append({"role": "assistant", "text": "Cancelado. Nada foi alterado no sistema."})
                     st.rerun()
 
     render_html('<div class="cv-card-sep"></div>')
@@ -11423,6 +11978,7 @@ def tela_assistente_ia():
 
     if audio_para_enviar or prompt_final:
         hist_ant = list(st.session_state.ia_mensagens)
+        st.session_state.ia_acoes_pendentes = []
         st.session_state.ia_mensagens.append(
             {"role": "user", "text": "🎤 Comando de voz enviado" if audio_para_enviar else prompt_final}
         )
