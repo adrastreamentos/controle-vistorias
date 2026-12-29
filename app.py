@@ -11651,6 +11651,8 @@ def _chamar_assistente_gemini(
     audio_bytes: bytes = None,
     audio_mime: str = "audio/wav",
 ) -> str:
+    import time as _t_sleep
+
     api_key = str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
     if not api_key:
         return "⚠️ Configure `GEMINI_API_KEY` nos Secrets do Streamlit Cloud antes de usar o Assistente IA."
@@ -11714,14 +11716,28 @@ def _chamar_assistente_gemini(
     def _gerar(contents_atuais):
         ultimo_erro = None
         for mod in modelos_tentar:
-            try:
-                return client.models.generate_content(model=mod, contents=contents_atuais, config=config)
-            except Exception as err:
-                ultimo_erro = err
-                err_low = str(err).lower()
-                if ("not found" in err_low or "404" in err_low or "not supported" in err_low or "no longer available" in err_low) and mod != modelos_tentar[-1]:
-                    continue
-                raise err
+            for tentativa in range(2):
+                try:
+                    return client.models.generate_content(model=mod, contents=contents_atuais, config=config)
+                except Exception as err:
+                    ultimo_erro = err
+                    err_low = str(err).lower()
+                    eh_indisponivel = any(
+                        k in err_low
+                        for k in ("503", "unavailable", "high demand", "overloaded", "500", "internal", "429", "resource_exhausted", "deadline", "timeout")
+                    )
+                    eh_nao_encontrado = any(
+                        k in err_low
+                        for k in ("not found", "404", "not supported", "no longer available")
+                    )
+                    if eh_nao_encontrado:
+                        break
+                    if eh_indisponivel:
+                        if tentativa == 0:
+                            _t_sleep.sleep(1.5)
+                            continue
+                        break
+                    raise err
         raise ultimo_erro
 
     try:
@@ -11764,6 +11780,9 @@ def _chamar_assistente_gemini(
                 )
             contents.append(types.Content(role="user", parts=partes_resp))
     except Exception as e:
+        err_str = str(e)
+        if "503" in err_str or "UNAVAILABLE" in err_str.upper():
+            return "⚠️ Os servidores da IA estão com pico momentâneo de acesso. Aguarde alguns segundos e tente enviar novamente."
         return f"⚠️ Não consegui falar com o Assistente IA agora: {e}"
 
     fila_pend = st.session_state.get("ia_acoes_pendentes") or []
@@ -11848,7 +11867,7 @@ def tela_assistente_ia():
                 <div class="cv-card-sub">
                     Peça qualquer coisa: consultar ou reagendar todas as OS atrasadas, agendar, editar telefone/endereço,
                     finalizar OS, ver financeiro, cadastrar/editar empresas, prestadores, estoque e feriados.<br>
-                    Grave no microfone, pare e toque em <strong>➤</strong> para enviar.
+                    Para áudios mais rápidos e estáveis, fale comandos de até ~45 segundos (ou use o microfone do teclado na caixa abaixo).
                 </div>
             </div>
             """
@@ -11936,15 +11955,23 @@ def tela_assistente_ia():
     audio_para_enviar = None
     audio_mime_enviar = "audio/wav"
     if hasattr(st, "audio_input"):
-        render_html('<div class="ia-voz-label">🎤 Falar comando (grave, pare e toque em ➤ para enviar)</div>')
+        render_html('<div class="ia-voz-label">🎤 Falar comando (grave até ~45s, pare e toque em ➤ para enviar)</div>')
         ca_mic, ca_env = st.columns([4.0, 1.0])
         with ca_mic:
             render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-            audio_gravado = st.audio_input(
-                "Falar comando",
-                label_visibility="collapsed",
-                key=f"ia_audio_{st.session_state.ia_audio_key}",
-            )
+            try:
+                audio_gravado = st.audio_input(
+                    "Falar comando",
+                    label_visibility="collapsed",
+                    sample_rate=16000,
+                    key=f"ia_audio_{st.session_state.ia_audio_key}",
+                )
+            except TypeError:
+                audio_gravado = st.audio_input(
+                    "Falar comando",
+                    label_visibility="collapsed",
+                    key=f"ia_audio_{st.session_state.ia_audio_key}",
+                )
         with ca_env:
             enviar_audio = st.button(
                 "➤",
@@ -11966,7 +11993,7 @@ def tela_assistente_ia():
             render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
             cmd_digitado = st.text_input(
                 "Comando IA",
-                placeholder="Ou digite um comando para o assistente...",
+                placeholder="Ou digite / dite pelo microfone do teclado...",
                 label_visibility="collapsed",
                 key="ia_input_cmd",
             )
