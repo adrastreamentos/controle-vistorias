@@ -11797,6 +11797,7 @@ def tela_assistente_ia():
     st.session_state.setdefault("ia_mensagens", [])
     st.session_state.setdefault("ia_acoes_pendentes", [])
     st.session_state.setdefault("ia_audio_key", 0)
+    st.session_state.setdefault("ia_ultimo_erro_cmd", None)
 
     c_tit, c_lmp = st.columns([3.2, 1.3])
     with c_tit:
@@ -11807,10 +11808,15 @@ def tela_assistente_ia():
             "🧹 Limpar",
             key="btn_ia_limpar",
             use_container_width=True,
-            disabled=(not st.session_state.ia_mensagens and not st.session_state.ia_acoes_pendentes),
+            disabled=(
+                not st.session_state.ia_mensagens
+                and not st.session_state.ia_acoes_pendentes
+                and not st.session_state.ia_ultimo_erro_cmd
+            ),
         ):
             st.session_state.ia_mensagens = []
             st.session_state.ia_acoes_pendentes = []
+            st.session_state.ia_ultimo_erro_cmd = None
             st.session_state.ia_audio_key += 1
             st.rerun()
 
@@ -11865,9 +11871,10 @@ def tela_assistente_ia():
             <div class="cv-card">
                 <div class="cv-card-title">Controle total do aplicativo por voz ou texto</div>
                 <div class="cv-card-sub">
-                    Peça qualquer coisa: consultar ou reagendar todas as OS atrasadas, agendar, editar telefone/endereço,
-                    finalizar OS, ver financeiro, cadastrar/editar empresas, prestadores, estoque e feriados.<br>
-                    Para áudios mais rápidos e estáveis, fale comandos de até ~45 segundos (ou use o microfone do teclado na caixa abaixo).
+                    <strong>Dica para falar sem erros no celular:</strong> toque na caixa abaixo e aperte o
+                    <strong>microfone do seu teclado (🎤)</strong>. Ele escreve enquanto você fala, não tem limite de tempo
+                    e responde bem mais rápido.<br>
+                    Toda alteração pede sua confirmação antes de gravar no banco.
                 </div>
             </div>
             """
@@ -11889,6 +11896,17 @@ def tela_assistente_ia():
             render_html(f'<div class="ia-wrap-user"><div class="ia-bubble-user">{txt_html}</div></div>')
         else:
             render_html(f'<div class="ia-wrap-bot"><div class="ia-bubble-bot">{txt_html}</div></div>')
+
+    # Botão de 1 toque para reenviar caso a IA tenha sofrido pico momentâneo (503)
+    retry_prompt = ""
+    retry_audio = None
+    retry_mime = "audio/wav"
+    if st.session_state.get("ia_ultimo_erro_cmd"):
+        if st.button("🔄 Reenviar último comando", key="btn_ia_retry_cmd", use_container_width=True):
+            ult = st.session_state.pop("ia_ultimo_erro_cmd", None) or {}
+            retry_prompt = ult.get("prompt") or ""
+            retry_audio = ult.get("audio")
+            retry_mime = ult.get("mime") or "audio/wav"
 
     acoes_p = st.session_state.get("ia_acoes_pendentes") or []
     if acoes_p:
@@ -11952,63 +11970,65 @@ def tela_assistente_ia():
 
     render_html('<div class="cv-card-sep"></div>')
 
-    audio_para_enviar = None
-    audio_mime_enviar = "audio/wav"
-    if hasattr(st, "audio_input"):
-        render_html('<div class="ia-voz-label">🎤 Falar comando (grave até ~45s, pare e toque em ➤ para enviar)</div>')
-        ca_mic, ca_env = st.columns([4.0, 1.0])
-        with ca_mic:
-            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-            try:
-                audio_gravado = st.audio_input(
-                    "Falar comando",
-                    label_visibility="collapsed",
-                    sample_rate=16000,
-                    key=f"ia_audio_{st.session_state.ia_audio_key}",
-                )
-            except TypeError:
-                audio_gravado = st.audio_input(
-                    "Falar comando",
-                    label_visibility="collapsed",
-                    key=f"ia_audio_{st.session_state.ia_audio_key}",
-                )
-        with ca_env:
-            enviar_audio = st.button(
-                "➤",
-                key="btn_ia_enviar_audio",
-                type="primary",
-                disabled=(audio_gravado is None),
-                help="Enviar áudio gravado",
-                use_container_width=True,
-            )
-
-        if enviar_audio and audio_gravado is not None:
-            audio_para_enviar = audio_gravado.getvalue()
-            audio_mime_enviar = getattr(audio_gravado, "type", None) or "audio/wav"
-            st.session_state.ia_audio_key += 1
-
+    # Campo principal (ideal para falar pelo microfone do teclado do celular ou digitar)
+    render_html('<div class="ia-voz-label">🎤 Fale pelo microfone do teclado ou digite seu comando:</div>')
     with st.form("form_ia_chat", clear_on_submit=True):
-        ci_txt, ci_btn = st.columns([4.0, 1.0])
-        with ci_txt:
-            render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-            cmd_digitado = st.text_input(
-                "Comando IA",
-                placeholder="Ou digite / dite pelo microfone do teclado...",
-                label_visibility="collapsed",
-                key="ia_input_cmd",
-            )
-        with ci_btn:
-            enviou = st.form_submit_button("➤", type="primary", use_container_width=True)
+        cmd_digitado = st.text_area(
+            "Comando IA",
+            placeholder="Toque aqui e aperte o microfone do teclado para falar (ou digite)...",
+            height=90,
+            label_visibility="collapsed",
+            key="ia_input_cmd",
+        )
+        enviou = st.form_submit_button("➤ Enviar comando", type="primary", use_container_width=True)
+
+    # Gravador interno opcional (recomendado para notebook ou áudios curtos de até 20s)
+    audio_para_enviar = retry_audio
+    audio_mime_enviar = retry_mime
+    if hasattr(st, "audio_input"):
+        with st.expander("🎙️ Gravador de áudio interno (opcional — melhor no PC ou áudios curtos)", expanded=False):
+            ca_mic, ca_env = st.columns([4.0, 1.0])
+            with ca_mic:
+                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
+                try:
+                    audio_gravado = st.audio_input(
+                        "Falar comando",
+                        label_visibility="collapsed",
+                        sample_rate=16000,
+                        key=f"ia_audio_{st.session_state.ia_audio_key}",
+                    )
+                except TypeError:
+                    audio_gravado = st.audio_input(
+                        "Falar comando",
+                        label_visibility="collapsed",
+                        key=f"ia_audio_{st.session_state.ia_audio_key}",
+                    )
+            with ca_env:
+                enviar_audio = st.button(
+                    "➤",
+                    key="btn_ia_enviar_audio",
+                    type="primary",
+                    disabled=(audio_gravado is None),
+                    help="Enviar áudio gravado",
+                    use_container_width=True,
+                )
+
+            if enviar_audio and audio_gravado is not None:
+                audio_para_enviar = audio_gravado.getvalue()
+                audio_mime_enviar = getattr(audio_gravado, "type", None) or "audio/wav"
+                st.session_state.ia_audio_key += 1
 
     prompt_fila = st.session_state.pop("ia_prompt_rapido", "")
-    prompt_final = (prompt_fila or (cmd_digitado if enviou else "")).strip()
+    eh_retry = bool(retry_prompt or retry_audio)
+    prompt_final = (retry_prompt or prompt_fila or (cmd_digitado if enviou else "")).strip()
 
     if audio_para_enviar or prompt_final:
         hist_ant = list(st.session_state.ia_mensagens)
         st.session_state.ia_acoes_pendentes = []
-        st.session_state.ia_mensagens.append(
-            {"role": "user", "text": "🎤 Comando de voz enviado" if audio_para_enviar else prompt_final}
-        )
+        if not eh_retry:
+            st.session_state.ia_mensagens.append(
+                {"role": "user", "text": "🎤 Comando de voz enviado" if audio_para_enviar else prompt_final}
+            )
         empresas = carregar_empresas()
         ctx = {
             "empresas": empresas,
@@ -12024,6 +12044,14 @@ def tela_assistente_ia():
                 audio_bytes=audio_para_enviar,
                 audio_mime=audio_mime_enviar,
             )
+        if resposta_bot.startswith("⚠️"):
+            st.session_state.ia_ultimo_erro_cmd = {
+                "prompt": prompt_final,
+                "audio": audio_para_enviar,
+                "mime": audio_mime_enviar,
+            }
+        else:
+            st.session_state.ia_ultimo_erro_cmd = None
         st.session_state.ia_mensagens.append({"role": "assistant", "text": resposta_bot})
         st.rerun()
 # =========================================================
