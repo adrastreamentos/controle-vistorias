@@ -11777,10 +11777,10 @@ def _chamar_assistente_gemini(
         "REGRAS OBRIGATÓRIAS:\n"
         "1. Expediente seg-sáb, blocos de 1h30 (07:00-16:00 padrão; extras 16:00-22:00). Almoço 11:30-13:00, domingos e feriados fechados são bloqueados.\n"
         "2. Sempre consulte o banco com as ferramentas antes de responder sobre OS, atrasadas, horários, estoque, financeiro, empresas ou prestadores.\n"
-        "3. OPERAÇÕES EM LOTE (CRÍTICO): se o usuário pedir para atualizar, reagendar, cancelar, finalizar ou pagar TODAS ou VÁRIAS OS, chame a ferramenta 'propor_*' UMA VEZ PARA CADA OS na mesma resposta. Nunca deixe só a primeira ou só a última.\n"
-        "4. Se o usuário pedir para reagendar várias OS para uma data sem dizer os horários individuais, consulte os horários livres daquela data e distribua cada OS em um horário livre diferente (em blocos de 1h30). Se faltarem horários no dia, enfileire todas que couberem e avise quantas faltaram.\n"
-        "5. Você tem ferramentas completas para TUDO: agenda, OS, financeiro, estoque de rastreadores, empresas (cadastrar/editar/excluir), prestadores (cadastrar/editar telefone/CPF/senha/repasse) e feriados. Use-as exatamente como o usuário pedir.\n"
-        "6. Nunca afirme que já gravou no banco; diga que enfileirou tudo no card de confirmação abaixo para o usuário clicar em Confirmar.\n"
+        "3. OPERAÇÕES EM LOTE (CRÍTICO): se o usuário pedir para atualizar, reagendar, cancelar, finalizar, pagar ou mandar WhatsApp para TODAS ou VÁRIAS OS, chame a ferramenta correspondente UMA VEZ PARA CADA OS na mesma resposta.\n"
+        "4. Se o usuário pedir para reagendar várias OS para uma data sem dizer os horários individuais, consulte os horários livres daquela data e distribua cada OS em um horário livre diferente (em blocos de 1h30).\n"
+        "5. WHATSAPP EM 1 TOQUE: sempre que o usuário pedir para avisar cliente ou prestador no WhatsApp (chegando, atraso, confirmar OS ou recado livre), busque o agendamento (ou prestador) primeiro e chame `preparar_whatsapp_cliente`. Depois diga que o botão verde do WhatsApp já está pronto abaixo para tocar e enviar.\n"
+        "6. Para alterações no banco, use sempre as ferramentas 'propor_*' e peça para o usuário clicar em Confirmar no card abaixo.\n"
         "7. Se receber áudio, comece com uma linha curta '🎤 Entendi: ...' e em seguida dê a resposta."
     )
 
@@ -11876,12 +11876,15 @@ def _chamar_assistente_gemini(
     except Exception as e:
         err_str = str(e)
         if "503" in err_str or "UNAVAILABLE" in err_str.upper():
-            return "⚠️ Os servidores da IA estão com pico momentâneo de acesso. Aguarde alguns segundos e tente enviar novamente."
+            return "⚠️ Os servidores da IA estão com pico momentâneo de acesso. Aguarde alguns segundos e toque em reenviar."
         return f"⚠️ Não consegui falar com o Assistente IA agora: {e}"
 
     fila_pend = st.session_state.get("ia_acoes_pendentes") or []
+    fila_wa = st.session_state.get("ia_whatsapp_prontos") or []
     if fila_pend:
-        return f"Preparei **{len(fila_pend)} ação(ões)** abaixo. Confira e toque em **Confirmar** para aplicar todas de uma vez."
+        return f"Preparei **{len(fila_pend)} ação(ões)** abaixo. Confira e toque em **Confirmar**."
+    if fila_wa:
+        return f"Preparei **{len(fila_wa)} mensagem(ns) do WhatsApp** abaixo. É só tocar no botão verde para abrir e enviar!"
     return "Concluí a consulta, mas não consegui montar a resposta. Tente novamente."
 
 
@@ -11890,6 +11893,7 @@ def tela_assistente_ia():
 
     st.session_state.setdefault("ia_mensagens", [])
     st.session_state.setdefault("ia_acoes_pendentes", [])
+    st.session_state.setdefault("ia_whatsapp_prontos", [])
     st.session_state.setdefault("ia_audio_key", 0)
     st.session_state.setdefault("ia_ultimo_erro_cmd", None)
 
@@ -11905,11 +11909,13 @@ def tela_assistente_ia():
             disabled=(
                 not st.session_state.ia_mensagens
                 and not st.session_state.ia_acoes_pendentes
+                and not st.session_state.ia_whatsapp_prontos
                 and not st.session_state.ia_ultimo_erro_cmd
             ),
         ):
             st.session_state.ia_mensagens = []
             st.session_state.ia_acoes_pendentes = []
+            st.session_state.ia_whatsapp_prontos = []
             st.session_state.ia_ultimo_erro_cmd = None
             st.session_state.ia_audio_key += 1
             st.rerun()
@@ -11955,6 +11961,40 @@ def tela_assistente_ia():
             margin-top: 6px;
         }
         .ia-lote-item:first-child { border-top: none; padding-top: 0; margin-top: 0; }
+        .ia-wa-card {
+            background: var(--surface-grad);
+            border: 1px solid rgba(37, 211, 102, 0.45);
+            border-left: 4px solid #25D366;
+            border-radius: 14px;
+            padding: 10px 12px;
+            margin: 8px 0;
+            box-shadow: var(--shadow);
+        }
+        .ia-wa-head { font-size:0.86rem; font-weight:800; color:var(--text); }
+        .ia-wa-sub { font-size:0.78rem; color:var(--muted); margin-top:2px; }
+        .ia-wa-msg {
+            background: rgba(37, 211, 102, 0.08);
+            border: 1px solid rgba(37, 211, 102, 0.22);
+            border-radius: 10px;
+            padding: 8px 10px;
+            margin: 8px 0;
+            font-size: 0.84rem;
+            color: var(--text);
+            white-space: pre-wrap;
+            line-height: 1.38;
+        }
+        a.ia-wa-btn {
+            display: block;
+            text-align: center;
+            background: linear-gradient(135deg, #25D366, #128C7E);
+            color: #FFFFFF !important;
+            text-decoration: none !important;
+            font-weight: 800;
+            font-size: 0.86rem;
+            padding: 9px 14px;
+            border-radius: 10px;
+            box-shadow: 0 3px 10px rgba(18, 140, 126, 0.28);
+        }
         </style>
         """
     )
@@ -11963,12 +12003,11 @@ def tela_assistente_ia():
         render_html(
             """
             <div class="cv-card">
-                <div class="cv-card-title">Controle total do aplicativo por voz ou texto</div>
+                <div class="cv-card-title">Controle total do aplicativo + WhatsApp em 1 toque</div>
                 <div class="cv-card-sub">
-                    <strong>Dica para falar sem erros no celular:</strong> toque na caixa abaixo e aperte o
-                    <strong>microfone do seu teclado (🎤)</strong>. Ele escreve enquanto você fala, não tem limite de tempo
-                    e responde bem mais rápido.<br>
-                    Toda alteração pede sua confirmação antes de gravar no banco.
+                    Peça para agendar, reagendar OS, conferir estoque/financeiro ou <strong>mandar aviso no WhatsApp</strong>
+                    (ex.: <em>"Avisa o cliente das 10h que estou chegando em 15 minutos"</em> ou
+                    <em>"Prepara confirmação das OS de amanhã"</em>).
                 </div>
             </div>
             """
@@ -11980,8 +12019,8 @@ def tela_assistente_ia():
                 st.session_state["ia_prompt_rapido"] = "Quais horários estão livres amanhã?"
                 st.rerun()
         with qs2:
-            if st.button("⚠️ Ver atrasadas", key="ia_sug_1", use_container_width=True):
-                st.session_state["ia_prompt_rapido"] = "Liste todas as OS atrasadas com ID, empresa, veículo, placa e horário."
+            if st.button("💬 Confirmar OS de amanhã", key="ia_sug_1", use_container_width=True):
+                st.session_state["ia_prompt_rapido"] = "Prepare as mensagens de confirmação no WhatsApp para todos os agendamentos ativos de amanhã."
                 st.rerun()
 
     for m in st.session_state.ia_mensagens:
@@ -11990,6 +12029,27 @@ def tela_assistente_ia():
             render_html(f'<div class="ia-wrap-user"><div class="ia-bubble-user">{txt_html}</div></div>')
         else:
             render_html(f'<div class="ia-wrap-bot"><div class="ia-bubble-bot">{txt_html}</div></div>')
+
+    # Botões verdes prontos do WhatsApp (1 toque para abrir direto no cliente)
+    wa_prontos = st.session_state.get("ia_whatsapp_prontos") or []
+    if wa_prontos:
+        for w in wa_prontos:
+            tel_txt = w.get("telefone") or "Sem telefone cadastrado (escolha o contato ao abrir)"
+            det_txt = f" • {w.get('detalhe')}" if w.get("detalhe") else ""
+            rot_btn = f"💬 Abrir WhatsApp — {w.get('nome') or 'Cliente'}"
+            render_html(
+                f"""
+                <div class="ia-wa-card">
+                    <div class="ia-wa-head">{esc(w.get('etiqueta') or '💬 WhatsApp')} — {esc(w.get('nome') or 'Cliente')}</div>
+                    <div class="ia-wa-sub">📞 {esc(tel_txt)}{esc(det_txt)}</div>
+                    <div class="ia-wa-msg">{esc(w.get('mensagem') or '')}</div>
+                    <a class="ia-wa-btn" href="{esc(w.get('url') or '#')}" target="_blank" rel="noopener noreferrer">{esc(rot_btn)}</a>
+                </div>
+                """
+            )
+        if st.button("✖ Ocultar botões de WhatsApp", key="btn_ia_fechar_wa", use_container_width=True):
+            st.session_state.ia_whatsapp_prontos = []
+            st.rerun()
 
     # Botão de 1 toque para reenviar caso a IA tenha sofrido pico momentâneo (503)
     retry_prompt = ""
@@ -12119,6 +12179,7 @@ def tela_assistente_ia():
     if audio_para_enviar or prompt_final:
         hist_ant = list(st.session_state.ia_mensagens)
         st.session_state.ia_acoes_pendentes = []
+        st.session_state.ia_whatsapp_prontos = []
         if not eh_retry:
             st.session_state.ia_mensagens.append(
                 {"role": "user", "text": "🎤 Comando de voz enviado" if audio_para_enviar else prompt_final}
