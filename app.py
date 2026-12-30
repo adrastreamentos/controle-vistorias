@@ -11513,6 +11513,147 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "total_botoes_whatsapp": len(fila_wa),
         }
 
+   def propor_reorganizar_rota_dia(
+        data_iso: str,
+        ids_em_ordem: str,
+        horarios_em_ordem: str = "",
+    ) -> dict:
+        """Reorganiza a sequência de OS de um dia trocando os horários REAIS (hora_agendamento) entre elas sem conflito falso.
+        ids_em_ordem: IDs separados por vírgula na nova ordem desejada (ex.: '91, 95, 92, 93, 94').
+        horarios_em_ordem (opcional): horários HH:MM separados por vírgula; se vazio, reaproveita os próprios horários já existentes dessas OS no dia em ordem crescente."""
+        dt = _parse_data_iso_estrita(data_iso)
+        if not dt:
+            return {"erro": "Data inválida. Use YYYY-MM-DD."}
+
+        ids_raw = [int(x) for x in re.findall(r"\d+", str(ids_em_ordem or ""))]
+        ids_lista = []
+        for i in ids_raw:
+            if i not in ids_lista:
+                ids_lista.append(i)
+        if len(ids_lista) < 2:
+            return {"erro": "Informe pelo menos 2 IDs de agendamentos separados por vírgula para reorganizar a ordem."}
+
+        ags_todos = carregar_agendamentos(apenas_agendadas=False)
+        mapa_ags = {int(a["id"]): a for a in ags_todos if a.get("id") is not None}
+
+        ags_alvo = []
+        for aid in ids_lista:
+            ag = mapa_ags.get(aid)
+            if not ag:
+                return {"erro": f"Agendamento #{aid} não encontrado."}
+            if ag.get("status") == "Concluida":
+                return {"erro": f"O agendamento #{aid} já está concluído e não pode entrar na reorganização."}
+            ags_alvo.append(ag)
+
+        horarios_finais = []
+        hr_str = str(horarios_em_ordem or "").strip()
+        if hr_str:
+            partes_h = [p.strip() for p in re.split(r"[,;\n]+", hr_str) if p.strip()]
+            if len(partes_h) != len(ids_lista):
+                return {
+                    "erro": f"Foram informados {len(partes_h)} horário(s) para {len(ids_lista)} OS. Informe a mesma quantidade ou deixe horarios_em_ordem vazio para reaproveitar os horários do dia."
+                }
+            for p in partes_h:
+                hn = _normalizar_hora_estrita(p)
+                if not hn:
+                    return {"erro": f"Horário inválido: '{p}'. Use HH:MM."}
+                horarios_finais.append(hn)
+        else:
+            # Reaproveita os horários existentes dessas OS nesse dia, em ordem cronológica
+            slots_existentes = []
+            for ag in ags_alvo:
+                if str(ag.get("data_agendamento") or "")[:10] == dt.isoformat():
+                    hn = normalizar_hora(ag.get("hora_agendamento"))
+                    if hn:
+                        slots_existentes.append(hn)
+            slots_existentes = sorted(set(slots_existentes), key=_hora_para_min)
+
+            if len(slots_existentes) < len(ids_lista):
+                _, livres_dia = obter_horarios_status(ags_todos, dt.isoformat(), feriados=feriados)
+                for lv in livres_dia:
+                    if lv not in slots_existentes and all(abs(_hora_para_min(lv) - _hora_para_min(s)) >= 90 for s in slots_existentes):
+                        slots_existentes.append(lv)
+                        if len(slots_existentes) >= len(ids_lista):
+                            break
+                slots_existentes.sort(key=_hora_para_min)
+
+            if len(slots_existentes) < len(ids_lista):
+                return {
+                    "erro": f"Só há {len(slots_existentes)} horário(s) disponível(is) em {dt.strftime('%d/%m/%Y')} para {len(ids_lista)} OS.",
+                    "horarios_encontrados": slots_existentes,
+                }
+            horarios_finais = slots_existentes[: len(ids_lista)]
+
+        # Valida conflito entre os novos horários escolhidos
+        for i in range(len(horarios_finais)):
+            for j in range(i + 1, len(horarios_finais)):
+                if abs(_hora_para_min(horarios_finais[i]) - _hora_para_min(horarios_finais[j])) < 90:
+                    return {
+                        "erro": f"Os horários {horarios_finais[i]} e {horarios_finais[j]} têm menos de 1h30 de intervalo entre si."
+                    }
+
+        # Valida conflito apenas com OUTRAS OS do mesmo dia que NÃO estão sendo movidas
+        ids_set = set(ids_lista)
+        outras_do_dia = [
+            a for a in ags_todos
+            if agendamento_ativo(a)
+            and int(a.get("id") or 0) not in ids_set
+            and str(a.get("data_agendamento") or "")[:10] == dt.isoformat()
+        ]
+        for hn in horarios_finais:
+            m_n = _hora_para_min(hn)
+            for out_a in outras_do_dia:
+                h_out = normalizar_hora(out_a.get("hora_agendamento"))
+                if h_out and abs(m_n - _hora_para_min(h_out)) < 90:
+                    return {
+                        "erro": f"Horário {hn} conflita com a OS #{out_a.get('id')} ({out_a.get('veiculo')} às {h_out}), que não foi incluída na reorganização."
+                    }
+
+        alteracoes = []
+        linhas = [("Data da Rota", f"{DIAS_SEMANA_COMPLETO[dt.weekday()]}, {dt.strftime('%d/%m/%Y')}")]
+        qtd_mudancas = 0
+
+        for pos, (ag, hr_novo) in enumerate(zip(ags_alvo, horarios_finais), start=1):
+            d_ant = str(ag.get("data_agendamento") or "")[:10]
+            h_ant = normalizar_hora(ag.get("hora_agendamento"))
+            mudou = (d_ant != dt.isoformat()) or (h_ant != hr_novo)
+            if mudou:
+                qtd_mudancas += 1
+            veic_pl = f"{ag.get('veiculo') or ''} ({ag.get('placa') or '-'})"
+            end_curto = (ag.get("endereco") or "").strip()
+            end_txt = f" • {end_curto[:45]}" if end_curto else ""
+            seta = f"era {h_ant} → agora {hr_novo}" if mudou else f"mantém {hr_novo}"
+            linhas.append((f"{pos}º • {hr_novo}", f"OS #{ag['id']} • {veic_pl} ({seta}){end_txt}"))
+            alteracoes.append(
+                {
+                    "ag": ag,
+                    "data_nova": dt.isoformat(),
+                    "hora_nova": hr_novo,
+                    "mudou": mudou,
+                }
+            )
+
+        if qtd_mudancas == 0:
+            return {"erro": "As OS já estão exatamente nessa ordem e nesses horários."}
+
+        qtd = _enfileirar_acao_ia(
+            {
+                "chave_unica": f"reorg_rota_{dt.isoformat()}",
+                "tipo": "reorganizar_rota",
+                "titulo": f"🗺️ Confirmar Nova Ordem da Rota ({qtd_mudancas} OS alteradas)",
+                "cor": "purple",
+                "rotulo_confirmar": "✅ Aplicar Nova Ordem",
+                "resumo_linhas": linhas,
+                "alteracoes": alteracoes,
+            }
+        )
+        return {
+            "enfileirado": True,
+            "os_alteradas": qtd_mudancas,
+            "total_na_fila": qtd,
+            "mensagem": "Card de confirmação exibido com os horários antigos e novos para o usuário clicar em Aplicar Nova Ordem.",
+        }
+
     ferramentas = [
         consultar_horarios_livres,
         buscar_agendamentos,
@@ -11524,6 +11665,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         listar_feriados,
         propor_agendamento,
         propor_editar_ou_reagendar_agendamento,
+        propor_reorganizar_rota_dia,
         propor_cancelar_ou_frustrada,
         propor_finalizar_os,
         propor_editar_os_concluida,
@@ -11536,8 +11678,9 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
         propor_cadastrar_prestador,
         propor_editar_prestador,
         propor_gerenciar_feriado,
-        preparar_whatsapp_cliente,
     ]
+    if "preparar_whatsapp_cliente" in locals():
+        ferramentas.append(preparar_whatsapp_cliente)
     return ferramentas, {fn.__name__: fn for fn in ferramentas}
 
 
@@ -11556,10 +11699,55 @@ def _executar_acao_ia(acao: dict) -> tuple:
             ev_id, err_g = gcal_criar_evento(payload, mapa_empresas=mapa_empresas)
             payload["google_event_id"] = ev_id
             ins = supabase.table("agendamentos").insert(payload).execute()
-            novo_id = ins.data[0]["id"] if ins.data else ""
-            limpar_cache_agendamentos()
+            if not ins.data:
+                return False, "O banco não confirmou a criação do agendamento."
+            novo_id = ins.data[0]["id"]
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
             aviso_g = f" (Google Agenda: {err_g})" if err_g else ""
             return True, f"Agendamento #{novo_id} ({payload['veiculo']}) salvo p/ {fmt_data_br(payload['data_agendamento'])} às {payload['hora_agendamento']}.{aviso_g}"
+
+        if tipo == "reorganizar_rota":
+            alteracoes = acao.get("alteracoes") or []
+            atualizadas = []
+            erros_lote = []
+            for item in alteracoes:
+                if not item.get("mudou"):
+                    continue
+                ag = item["ag"]
+                d_nova = item["data_nova"]
+                h_nova = item["hora_nova"]
+                ant_str = f"{fmt_data_br(ag.get('data_agendamento'))} às {normalizar_hora(ag.get('hora_agendamento'))}"
+                upd = {
+                    "data_agendamento": d_nova,
+                    "hora_agendamento": h_nova,
+                }
+                if ag.get("status") == "Frustrada":
+                    upd["status"] = "Agendada"
+                obs_ant = (ag.get("observacao") or "").strip()
+                nota_rota = f"Rota reorganizada (era {ant_str})"
+                upd["observacao"] = f"{obs_ant} | {nota_rota}" if obs_ant and nota_rota not in obs_ant else nota_rota
+
+                ag_final = {**ag, **upd}
+                if ag.get("google_event_id") or ag_final.get("status") == "Agendada":
+                    try:
+                        ev_id, _ = gcal_atualizar_evento(ag.get("google_event_id"), ag_final, mapa_empresas=mapa_empresas, concluida=False)
+                        if ev_id:
+                            upd["google_event_id"] = ev_id
+                    except Exception:
+                        pass
+
+                res_u = supabase.table("agendamentos").update(upd).eq("id", ag["id"]).execute()
+                if not res_u.data:
+                    erros_lote.append(f"OS #{ag['id']} não foi gravada pelo banco.")
+                else:
+                    atualizadas.append(f"OS #{ag['id']} ({ag.get('veiculo') or ''}) → {h_nova}")
+
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
+            if erros_lote and not atualizadas:
+                return False, "Falha ao reorganizar rota: " + "; ".join(erros_lote)
+            if erros_lote:
+                return False, f"Parcial ({len(atualizadas)} OK, {len(erros_lote)} erro): " + "; ".join(erros_lote)
+            return True, f"Rota atualizada na Agenda ({len(atualizadas)} OS): " + " • ".join(atualizadas)
 
         if tipo == "editar_agendamento":
             ag = acao["ag"]
@@ -11573,8 +11761,10 @@ def _executar_acao_ia(acao: dict) -> tuple:
                 ev_id, _ = gcal_atualizar_evento(ag.get("google_event_id"), ag_final, mapa_empresas=mapa_empresas, concluida=False)
                 if ev_id:
                     upd["google_event_id"] = ev_id
-            supabase.table("agendamentos").update(upd).eq("id", ag["id"]).execute()
-            limpar_cache_agendamentos()
+            res_u = supabase.table("agendamentos").update(upd).eq("id", ag["id"]).execute()
+            if not res_u.data:
+                return False, f"OS #{ag['id']}: o banco não confirmou a atualização."
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
             if acao.get("mudou_dh"):
                 msg_wa = mensagem_reagendamento_whatsapp(
                     ag_final.get("cliente_nome", ""), acao.get("cat_emp", "Vistoria"),
@@ -11604,15 +11794,17 @@ def _executar_acao_ia(acao: dict) -> tuple:
         if tipo == "frustrada":
             ag = acao["ag"]
             gcal_excluir_evento(ag.get("google_event_id"))
-            supabase.table("agendamentos").update({"status": "Frustrada", "observacao": acao["motivo"], "google_event_id": None}).eq("id", ag["id"]).execute()
-            limpar_cache_agendamentos()
+            res_u = supabase.table("agendamentos").update({"status": "Frustrada", "observacao": acao["motivo"], "google_event_id": None}).eq("id", ag["id"]).execute()
+            if not res_u.data:
+                return False, f"OS #{ag['id']}: o banco não confirmou a alteração."
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
             return True, f"OS #{ag['id']} marcada como Frustrada."
 
         if tipo == "excluir_agendamento":
             ag = acao["ag"]
             gcal_excluir_evento(ag.get("google_event_id"))
             supabase.table("agendamentos").delete().eq("id", ag["id"]).execute()
-            limpar_cache_agendamentos()
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
             return True, f"OS #{ag['id']} excluída."
 
         if tipo == "finalizar_os":
@@ -11629,18 +11821,20 @@ def _executar_acao_ia(acao: dict) -> tuple:
                     "cliente_nome": payload["cliente_nome"],
                     "data_instalacao": datetime.now(timezone.utc).isoformat(),
                 }).eq("id", r_sel["id"]).execute()
-                limpar_cache_rastreadores()
+                _limpar_cache_seguro("limpar_cache_rastreadores", carregar_rastreadores)
             supabase.table("agendamentos").update({"status": "Concluida"}).eq("id", ag["id"]).execute()
             if ag.get("google_event_id"):
                 gcal_atualizar_evento(ag["google_event_id"], ag, mapa_empresas=mapa_empresas, concluida=True)
-            limpar_cache_agendamentos()
-            limpar_cache_vistorias()
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
+            _limpar_cache_seguro("limpar_cache_vistorias", carregar_vistorias)
             return True, f"OS #{os_criada_id} finalizada."
 
         if tipo == "editar_os":
             os_id = acao["os_id"]
-            supabase.table("vistorias").update(acao["upd"]).eq("id", os_id).execute()
-            limpar_cache_vistorias()
+            res_u = supabase.table("vistorias").update(acao["upd"]).eq("id", os_id).execute()
+            if not res_u.data:
+                return False, f"OS #{os_id}: o banco não confirmou a atualização."
+            _limpar_cache_seguro("limpar_cache_vistorias", carregar_vistorias)
             st.session_state.pdfs_prontos.pop(os_id, None)
             return True, f"OS #{os_id} atualizada."
 
@@ -11653,13 +11847,13 @@ def _executar_acao_ia(acao: dict) -> tuple:
                 gcal_atualizar_evento(ag_res.data[0]["google_event_id"], ag_res.data[0], mapa_empresas=mapa_empresas, concluida=False)
             estornar_rastreador_os(v["id"], v.get("rastreador_codigo_id"), v.get("rastreador_imei"))
             supabase.table("vistorias").delete().eq("id", v["id"]).execute()
-            limpar_cache_agendamentos()
-            limpar_cache_vistorias()
+            _limpar_cache_seguro("limpar_cache_agendamentos", carregar_agendamentos)
+            _limpar_cache_seguro("limpar_cache_vistorias", carregar_vistorias)
             return True, f"OS #{v['id']} reaberta na Agenda."
 
         if tipo == "cadastrar_rastreador":
             supabase.table("vistorias_rastreadores").insert(acao["payload"]).execute()
-            limpar_cache_rastreadores()
+            _limpar_cache_seguro("limpar_cache_rastreadores", carregar_rastreadores)
             return True, "Rastreador cadastrado no estoque."
 
         if tipo == "transferir_rastreador":
@@ -11673,17 +11867,17 @@ def _executar_acao_ia(acao: dict) -> tuple:
                 upd = {"status": "Com Prestador", "prestador_nome": dest, "data_transferencia": datetime.now(timezone.utc).isoformat()}
                 msg_ok = f"Rastreador ({ident}) entregue p/ {dest}."
             supabase.table("vistorias_rastreadores").update(upd).eq("id", r["id"]).execute()
-            limpar_cache_rastreadores()
+            _limpar_cache_seguro("limpar_cache_rastreadores", carregar_rastreadores)
             return True, msg_ok
 
         if tipo == "editar_rastreador":
             supabase.table("vistorias_rastreadores").update(acao["upd"]).eq("id", acao["estoque_id"]).execute()
-            limpar_cache_rastreadores()
+            _limpar_cache_seguro("limpar_cache_rastreadores", carregar_rastreadores)
             return True, f"Rastreador #{acao['estoque_id']} atualizado."
 
         if tipo == "excluir_rastreador":
             supabase.table("vistorias_rastreadores").delete().eq("id", acao["estoque_id"]).execute()
-            limpar_cache_rastreadores()
+            _limpar_cache_seguro("limpar_cache_rastreadores", carregar_rastreadores)
             return True, f"Rastreador #{acao['estoque_id']} excluído."
 
         if tipo == "cadastrar_empresa":
@@ -11777,9 +11971,9 @@ def _chamar_assistente_gemini(
         "REGRAS OBRIGATÓRIAS:\n"
         "1. Expediente seg-sáb, blocos de 1h30 (07:00-16:00 padrão; extras 16:00-22:00). Almoço 11:30-13:00, domingos e feriados fechados são bloqueados.\n"
         "2. Sempre consulte o banco com as ferramentas antes de responder sobre OS, atrasadas, horários, estoque, financeiro, empresas ou prestadores.\n"
-        "3. OPERAÇÕES EM LOTE (CRÍTICO): se o usuário pedir para atualizar, reagendar, cancelar, finalizar, pagar ou mandar WhatsApp para TODAS ou VÁRIAS OS, chame a ferramenta correspondente UMA VEZ PARA CADA OS na mesma resposta.\n"
-        "4. Se o usuário pedir para reagendar várias OS para uma data sem dizer os horários individuais, consulte os horários livres daquela data e distribua cada OS em um horário livre diferente (em blocos de 1h30).\n"
-        "5. WHATSAPP EM 1 TOQUE: sempre que o usuário pedir para avisar cliente ou prestador no WhatsApp (chegando, atraso, confirmar OS ou recado livre), busque o agendamento (ou prestador) primeiro e chame `preparar_whatsapp_cliente`. Depois diga que o botão verde do WhatsApp já está pronto abaixo para tocar e enviar.\n"
+        "3. REORGANIZAR ORDEM / AGRUPAR BAIRROS / MELHOR TRAJETO / TROCAR HORÁRIOS ENTRE OS (CRÍTICO): a tela principal da Agenda ordena as OS pelo HORÁRIO (`hora_agendamento`). NUNCA tente mudar a ordem mexendo apenas na observação! Use SEMPRE a ferramenta `propor_reorganizar_rota_dia(data_iso, ids_em_ordem)` passando todos os IDs do dia na nova sequência desejada — ela troca os horários reais entre as OS sem dar conflito.\n"
+        "4. OPERAÇÕES EM LOTE: para reagendar para outro dia, cancelar, finalizar, pagar ou mandar WhatsApp para várias OS, chame a ferramenta correspondente UMA VEZ PARA CADA OS na mesma resposta.\n"
+        "5. WHATSAPP EM 1 TOQUE: sempre que o usuário pedir para avisar cliente ou prestador no WhatsApp (chegando, atraso, confirmar OS ou recado livre), busque o agendamento primeiro e chame `preparar_whatsapp_cliente`.\n"
         "6. Para alterações no banco, use sempre as ferramentas 'propor_*' e peça para o usuário clicar em Confirmar no card abaixo.\n"
         "7. Se receber áudio, comece com uma linha curta '🎤 Entendi: ...' e em seguida dê a resposta."
     )
