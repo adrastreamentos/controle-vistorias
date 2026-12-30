@@ -11654,7 +11654,7 @@ def propor_reorganizar_rota_dia(
             "mensagem": "Card de confirmação exibido com os horários antigos e novos para o usuário clicar em Aplicar Nova Ordem.",
         }
 
-    ferramentas = [
+ferramentas = [
         consultar_horarios_livres,
         buscar_agendamentos,
         buscar_os_concluidas,
