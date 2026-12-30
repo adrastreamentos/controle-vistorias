@@ -120,6 +120,7 @@ DIAS_SEMANA_RADAR = [
     "Terça",
     "Quarta",
     "Quinta",
+    "Sexta",
     "Sábado",
     "Domingo",
 ]
@@ -2819,8 +2820,7 @@ def mostrar_aviso_pendente():
         )
         st.session_state.aviso_wa_acao = None
 
-# ===== FIM DA PARTE 1 DE 5 — COLE A PARTE 2 LOGO ABAIXO =====
-# =========================================================
+        # =========================================================
 # INTEGRAÇÃO GOOGLE AGENDA (ALARMES 12H, 2H E 30M ANTES)
 # =========================================================
 def get_gcal_calendar_id() -> str:
@@ -4387,8 +4387,7 @@ def gerar_pdf_prestador(vistorias: list, prest_obj: dict, titulo_periodo: str) -
         titulo_periodo,
     )
 
-# ===== FIM DA PARTE 2 DE 5 — COLE A PARTE 3 LOGO ABAIXO =====
-# =========================================================
+    # =========================================================
 # JANELAS FLUTUANTES (@st.dialog) — AGENDAMENTO, TRANSFERÊNCIA E OS
 # =========================================================
 def _cb_add_veic_ag(ids_key: str, seq_key: str):
@@ -6395,8 +6394,7 @@ def render_card_agendamento(
 
     render_html('<div class="cv-card-sep"></div>')
 
-# ===== FIM DA PARTE 3 DE 5 — COLE A PARTE 4 LOGO ABAIXO =====
-# =========================================================
+    # =========================================================
 # BOTÃO BOLINHA CLARO / ESCURO E TELA 1: LOGIN UNIFICADO
 # =========================================================
 def botao_alternar_tema(key_suffix: str = "topo"):
@@ -6531,6 +6529,7 @@ def tela_login():
                         st.error(erro_p)
 
         render_html("<p style='text-align:center;color:var(--muted);font-size:0.8rem;margin-top:16px;'>Vistorias Pro • AD Rastreamento Veicular</p>")
+
 
 # =========================================================
 # MONITORAMENTO DE MEMÓRIA (SUPABASE) + BACKUP E LIMPEZA (ADM)
@@ -7896,8 +7895,7 @@ def render_calendario_mensal(todos_agendamentos: list, mapa_empresas: dict, filt
                                     st.session_state.cal_filtro_emp = None
                             st.rerun()
 
-# ===== FIM DA PARTE 4 DE 5 — COLE A PARTE 5 (FINAL) LOGO ABAIXO =====
-# =========================================================
+                            # =========================================================
 # TELA 2: AGENDA (ADM COMPLETO | PRESTADOR SOMENTE SUAS OS)
 # =========================================================
 def tela_agenda():
@@ -8558,678 +8556,6 @@ def tela_ordem_servico():
         else:
             for v in vistorias:
                 _render_card_os_concluida(v, mapa_empresas, nomes_empresas, nomes_prestadores, ponto_base, prefixo="os_hist", mapa_wa_id=mapa_wa_id, mapa_wa_placa=mapa_wa_placa)
-
-
-# =========================================================
-# TELA ESTOQUE DE RASTREADORES (ADM COMPLETO | PRESTADOR SOMENTE OS SEUS)
-# =========================================================
-def _cb_add_rast(ids_key: str, seq_key: str):
-    lista = list(st.session_state.get(ids_key) or [0])
-    nxt = int(st.session_state.get(seq_key, len(lista)))
-    lista.append(nxt)
-    st.session_state[ids_key] = lista
-    st.session_state[seq_key] = nxt + 1
-
-
-def _cb_rem_rast(ids_key: str, rid_item: int):
-    lista = [x for x in (st.session_state.get(ids_key) or [0]) if x != rid_item]
-    st.session_state[ids_key] = lista if lista else [0]
-
-
-@st.dialog("📡 Cadastrar Rastreador(es)")
-def modal_cadastrar_rastreador(empresas_instaladoras: list, existentes: list, nonce: int):
-    st.caption("Somente empresas de instalação/rastreamento aparecem como origem.")
-    emp_origem = st.selectbox(
-        "Empresa Proprietária / Origem",
-        empresas_instaladoras,
-        key=f"m_rast_orig_{nonce}",
-    )
-
-    r_ids_key = f"m_rast_rids_{nonce}"
-    r_seq_key = f"m_rast_rseq_{nonce}"
-    if r_ids_key not in st.session_state:
-        st.session_state[r_ids_key] = [0]
-    if r_seq_key not in st.session_state:
-        st.session_state[r_seq_key] = 1
-
-    r_ids = list(st.session_state[r_ids_key])
-    qtd_r = len(r_ids)
-
-    if qtd_r == 1:
-        rid_u = r_ids[0]
-        st.text_input("ID", key=f"m_rast_cid_{nonce}_{rid_u}")
-        st.text_input("IMEI", key=f"m_rast_imei_{nonce}_{rid_u}")
-        st.text_input("Modelo", key=f"m_rast_mod_{nonce}_{rid_u}")
-    else:
-        for idx_r, rid_u in enumerate(r_ids, start=1):
-            with st.container(border=True):
-                h_tit, h_rem = st.columns([4.2, 0.8])
-                with h_tit:
-                    render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                    st.markdown(f"**Rastreador {idx_r}**")
-                with h_rem:
-                    st.button(
-                        "✖",
-                        key=f"m_rast_rem_{nonce}_{rid_u}",
-                        help=f"Remover Rastreador {idx_r}",
-                        on_click=_cb_rem_rast,
-                        args=(r_ids_key, rid_u),
-                        use_container_width=True,
-                    )
-                c_id, c_im, c_md = st.columns(3)
-                with c_id:
-                    st.text_input("ID", key=f"m_rast_cid_{nonce}_{rid_u}")
-                with c_im:
-                    st.text_input("IMEI", key=f"m_rast_imei_{nonce}_{rid_u}")
-                with c_md:
-                    st.text_input("Modelo", key=f"m_rast_mod_{nonce}_{rid_u}")
-
-    render_html('<span class="marker-lavender marker-hidden"></span>')
-    st.button(
-        "➕ Adicionar outro rastreador",
-        key=f"m_rast_add_{nonce}",
-        on_click=_cb_add_rast,
-        args=(r_ids_key, r_seq_key),
-        use_container_width=True,
-    )
-
-    lbl_btn_save = (
-        f"💾 Salvar {qtd_r} Rastreadores no Estoque Central (AD)"
-        if qtd_r > 1
-        else "💾 Salvar no Estoque Central (AD)"
-    )
-    render_html('<span class="marker-hero-cta marker-hidden"></span>')
-    if st.button(lbl_btn_save, key=f"m_rast_save_{nonce}", use_container_width=True):
-        existentes_cids = {str(r.get("codigo_id") or "").strip().lower() for r in existentes if (r.get("codigo_id") or "").strip()}
-        existentes_imeis = {str(r.get("imei") or "").strip().lower() for r in existentes if (r.get("imei") or "").strip()}
-        vistos_cids = set()
-        vistos_imeis = set()
-
-        agora_iso = datetime.now(timezone.utc).isoformat()
-        payload_lista = []
-
-        for idx_r, rid_u in enumerate(r_ids, start=1):
-            cid_txt = (st.session_state.get(f"m_rast_cid_{nonce}_{rid_u}") or "").strip()
-            imei_txt = (st.session_state.get(f"m_rast_imei_{nonce}_{rid_u}") or "").strip()
-            mod_txt = (st.session_state.get(f"m_rast_mod_{nonce}_{rid_u}") or "").strip()
-            pref_err = f"Rastreador {idx_r}: " if qtd_r > 1 else ""
-
-            if not cid_txt and not imei_txt:
-                st.warning(f"{pref_err}Informe pelo menos o ID ou o IMEI.")
-                return
-            if cid_txt:
-                cid_low = cid_txt.lower()
-                if cid_low in existentes_cids or cid_low in vistos_cids:
-                    st.error(f"{pref_err}O ID '{cid_txt}' já está cadastrado ou duplicado.")
-                    return
-                vistos_cids.add(cid_low)
-            if imei_txt:
-                imei_low = imei_txt.lower()
-                if imei_low in existentes_imeis or imei_low in vistos_imeis:
-                    st.error(f"{pref_err}O IMEI '{imei_txt}' já está cadastrado ou duplicado.")
-                    return
-                vistos_imeis.add(imei_low)
-
-            payload_lista.append(
-                {
-                    "codigo_id": cid_txt or None,
-                    "imei": imei_txt or None,
-                    "modelo": mod_txt or None,
-                    "empresa_origem": emp_origem,
-                    "status": "Na Central",
-                    "prestador_nome": None,
-                    "data_cadastro": agora_iso,
-                    "observacao": None,
-                }
-            )
-
-        try:
-            supabase.table("vistorias_rastreadores").insert(payload_lista).execute()
-            limpar_cache_rastreadores()
-            st.session_state.est_filtro = "Na Central"
-            if len(payload_lista) == 1:
-                ident_u = fmt_identificacao_rastreador(payload_lista[0]["codigo_id"], payload_lista[0]["imei"])
-                st.session_state.aviso_sucesso = f"Rastreador ({ident_u}) — {emp_origem} cadastrado no Estoque Central!"
-            else:
-                st.session_state.aviso_sucesso = f"{len(payload_lista)} rastreadores ({emp_origem}) cadastrados no Estoque Central!"
-            st.rerun()
-        except Exception as e:
-            if "duplicate key" in str(e).lower():
-                st.error("Um dos IDs/IMEIs informados já está cadastrado no banco.")
-            else:
-                st.error(f"Erro ao cadastrar rastreador(es): {e}")
-
-
-@st.dialog("⇄ Transferir Rastreador para Prestador")
-def modal_transferir_rastreador(rast: dict, prestadores: list, nonce: int):
-    externos = listar_prestadores_externos_ativos(prestadores)
-    if not externos:
-        st.warning("Nenhum prestador externo ativo cadastrado. Cadastre um técnico em **Empresas → 👷 Prestadores** primeiro.")
-        return
-
-    ident_r = fmt_identificacao_rastreador(rast.get("codigo_id"), rast.get("imei"))
-    mod_txt = f" • Modelo: {esc(rast.get('modelo'))}" if (rast.get("modelo") or "").strip() else ""
-    render_html(
-        f"""
-        <div class="cv-prest-summary-box">
-            <div style="font-size:0.95rem;font-weight:800;color:var(--text);">📡 {esc(ident_r)}</div>
-            <div style="font-size:0.80rem;color:var(--muted);margin-top:2px;">
-                Origem: <strong>{esc(rast.get('empresa_origem'))}</strong>{mod_txt}
-            </div>
-        </div>
-        """
-    )
-
-    opcoes_p = [p["nome"].strip() for p in externos if (p.get("nome") or "").strip()]
-    prest_sel = st.selectbox("Selecione o Prestador", opcoes_p, key=f"m_tr_r_prest_{rast['id']}_{nonce}")
-
-    render_html('<span class="marker-hero-cta marker-hidden"></span>')
-    if st.button(f"⇄ Confirmar Entrega para {prest_sel}", key=f"m_tr_r_ok_{rast['id']}_{nonce}", use_container_width=True):
-        try:
-            supabase.table("vistorias_rastreadores").update(
-                {
-                    "status": "Com Prestador",
-                    "prestador_nome": prest_sel,
-                    "data_transferencia": datetime.now(timezone.utc).isoformat(),
-                }
-            ).eq("id", rast["id"]).execute()
-            limpar_cache_rastreadores()
-            st.session_state.est_filtro = "Com Prestador"
-            st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) entregue para {prest_sel}!"
-            st.rerun()
-        except Exception as e:
-            st.error(f"Erro ao transferir rastreador: {e}")
-
-
-@st.dialog("⇄ Transferir Vários Rastreadores")
-def modal_transferir_lote_rastreadores(rasts_central: list, prestadores: list, nonce: int):
-    externos = listar_prestadores_externos_ativos(prestadores)
-    if not externos:
-        st.warning("Nenhum prestador externo ativo cadastrado.")
-        return
-    if not rasts_central:
-        st.info("Não há rastreadores disponíveis na Central para transferir.")
-        return
-
-    opcoes_p = [p["nome"].strip() for p in externos if (p.get("nome") or "").strip()]
-    prest_sel = st.selectbox("Selecione o Prestador", opcoes_p, key=f"m_trl_prest_{nonce}")
-
-    mapa_op = {
-        f"{fmt_identificacao_rastreador(r.get('codigo_id'), r.get('imei'), r.get('modelo'))} — {r.get('empresa_origem')}": r["id"]
-        for r in rasts_central
-    }
-    escolhidos = st.multiselect(
-        "Selecione os Rastreadores na Central",
-        list(mapa_op.keys()),
-        key=f"m_trl_sel_{nonce}",
-    )
-
-    render_html('<span class="marker-hero-cta marker-hidden"></span>')
-    if st.button(
-        f"⇄ Entregar {len(escolhidos)} aparelho(s) para {prest_sel}" if escolhidos else "⇄ Confirmar Entrega",
-        key=f"m_trl_ok_{nonce}",
-        disabled=(not escolhidos),
-        use_container_width=True,
-    ):
-        ids_sel = [mapa_op[k] for k in escolhidos]
-        try:
-            supabase.table("vistorias_rastreadores").update(
-                {
-                    "status": "Com Prestador",
-                    "prestador_nome": prest_sel,
-                    "data_transferencia": datetime.now(timezone.utc).isoformat(),
-                }
-            ).in_("id", ids_sel).execute()
-            limpar_cache_rastreadores()
-            st.session_state.est_filtro = "Com Prestador"
-            st.session_state.aviso_sucesso = f"{len(ids_sel)} rastreador(es) entregue(s) para {prest_sel}!"
-            st.rerun()
-        except Exception as e:
-            st.error(f"Erro ao transferir em lote: {e}")
-
-
-@st.dialog("⚙️ Editar Rastreador")
-def modal_editar_rastreador(rast: dict, empresas_instaladoras: list, prestadores: list, nonce: int):
-    rid = rast["id"]
-    st_atual = rast.get("status") or "Na Central"
-    orig_atual = rast.get("empresa_origem") or empresas_instaladoras[0]
-    op_orig = list(empresas_instaladoras)
-    if orig_atual and orig_atual not in op_orig:
-        op_orig.append(orig_atual)
-
-    ident_r = fmt_identificacao_rastreador(rast.get("codigo_id"), rast.get("imei"))
-    st.markdown(f"**📡 {ident_r}**")
-    if st_atual == "Instalado":
-        st.info(
-            f"✅ Instalado na **OS #{rast.get('vistoria_id') or '-'}** • "
-            f"Placa **{rast.get('placa_veiculo') or '-'}** ({rast.get('cliente_nome') or '-'}) em {fmt_data_br(rast.get('data_instalacao'))}."
-        )
-
-    c_id, c_im = st.columns(2)
-    with c_id:
-        e_cid = st.text_input("ID", value=rast.get("codigo_id") or "", key=f"m_er_cid_{rid}_{nonce}").strip()
-    with c_im:
-        e_imei = st.text_input("IMEI", value=rast.get("imei") or "", key=f"m_er_imei_{rid}_{nonce}").strip()
-
-    c1, c2 = st.columns(2)
-    with c1:
-        e_orig = st.selectbox("Empresa Origem", op_orig, index=op_orig.index(orig_atual), key=f"m_er_orig_{rid}_{nonce}")
-    with c2:
-        e_mod = st.text_input("Modelo", value=rast.get("modelo") or "", key=f"m_er_mod_{rid}_{nonce}").strip()
-
-    if st_atual == "Instalado":
-        op_st = ["Instalado", "Na Central", "Defeito"]
-    else:
-        op_st = ["Na Central", "Com Prestador", "Defeito"]
-    e_st = st.selectbox("Status", op_st, index=op_st.index(st_atual) if st_atual in op_st else 0, key=f"m_er_st_{rid}_{nonce}")
-
-    e_prest = rast.get("prestador_nome")
-    if e_st == "Com Prestador":
-        externos = listar_prestadores_externos_ativos(prestadores)
-        op_pr = [p["nome"].strip() for p in externos if (p.get("nome") or "").strip()]
-        if e_prest and e_prest not in op_pr:
-            op_pr.append(e_prest)
-        if op_pr:
-            idx_p = op_pr.index(e_prest) if e_prest in op_pr else 0
-            e_prest = st.selectbox("👷 Com o Prestador", op_pr, index=idx_p, key=f"m_er_pr_{rid}_{nonce}")
-        else:
-            st.warning("Nenhum prestador externo ativo cadastrado.")
-            e_prest = None
-    elif e_st == "Na Central":
-        e_prest = None
-
-    e_obs = st.text_area("📝 Observação", value=rast.get("observacao") or "", height=68, key=f"m_er_obs_{rid}_{nonce}").strip()
-
-    conf_del_r = f"m_del_rast_{rid}_{nonce}"
-    b1, b2 = st.columns([2.2, 1.0])
-    with b1:
-        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-        if st.button("💾 Salvar", key=f"m_er_save_{rid}_{nonce}", type="primary", use_container_width=True):
-            if not e_cid and not e_imei:
-                st.warning("Informe pelo menos o ID ou o IMEI.")
-                return
-            if e_st == "Com Prestador" and not e_prest:
-                st.warning("Selecione um prestador.")
-                return
-            upd = {
-                "codigo_id": e_cid or None,
-                "imei": e_imei or None,
-                "empresa_origem": e_orig,
-                "modelo": e_mod or None,
-                "status": e_st,
-                "prestador_nome": e_prest if e_st in ("Com Prestador", "Instalado") else None,
-                "observacao": e_obs or None,
-            }
-            if e_st == "Na Central":
-                upd["data_transferencia"] = None
-                upd["vistoria_id"] = None
-                upd["placa_veiculo"] = None
-                upd["cliente_nome"] = None
-                upd["data_instalacao"] = None
-            elif e_st == "Com Prestador" and (st_atual != "Com Prestador" or e_prest != rast.get("prestador_nome")):
-                upd["data_transferencia"] = datetime.now(timezone.utc).isoformat()
-            elif e_st == "Defeito":
-                upd["vistoria_id"] = None
-                upd["placa_veiculo"] = None
-                upd["cliente_nome"] = None
-                upd["data_instalacao"] = None
-
-            try:
-                supabase.table("vistorias_rastreadores").update(upd).eq("id", rid).execute()
-                limpar_cache_rastreadores()
-                st.session_state.aviso_sucesso = f"Rastreador ({fmt_identificacao_rastreador(e_cid, e_imei)}) atualizado!"
-                st.rerun()
-            except Exception as e:
-                if "duplicate key" in str(e).lower():
-                    st.error("Já existe outro equipamento com esse IMEI.")
-                else:
-                    st.error(f"Erro ao atualizar: {e}")
-    with b2:
-        render_html('<span class="marker-red marker-hidden"></span>')
-        st.button(
-            "🗑️ Excluir",
-            key=f"m_er_del_{rid}_{nonce}",
-            on_click=_cb_set_state,
-            args=("confirmacao_pendente", conf_del_r),
-            use_container_width=True,
-        )
-
-    if render_caixa_confirmacao(
-        conf_del_r,
-        f"⚠️ Excluir o rastreador ({ident_r})?",
-        "Ele será removido permanentemente do estoque.",
-        rotulo_sim="🗑️ Sim, excluir",
-        cor_sim="red",
-    ):
-        try:
-            supabase.table("vistorias_rastreadores").delete().eq("id", rid).execute()
-            limpar_cache_rastreadores()
-            st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) removido do estoque."
-            st.rerun()
-        except Exception as e:
-            st.error(f"Erro ao excluir rastreador: {e}")
-
-
-def tela_estoque():
-    mostrar_aviso_pendente()
-
-    modo_prest = eh_modo_prestador()
-    nome_prest_logado = (st.session_state.get("prestador_logado_nome") or "").strip()
-    nome_prest_low = nome_prest_logado.lower()
-
-    empresas = carregar_empresas()
-    mapa_empresas = {e["nome"]: e for e in empresas}
-    empresas_instaladoras = listar_empresas_instaladoras(empresas)
-    equipamentos_todos = carregar_rastreadores()
-
-    # Visão dedicada do Prestador (somente seus aparelhos em posse ou já instalados por ele)
-    if modo_prest:
-        meus = [
-            r for r in equipamentos_todos
-            if (r.get("prestador_nome") or "").strip().lower() == nome_prest_low
-        ]
-        comigo = [r for r in meus if r.get("status") == "Com Prestador"]
-        instalados_p = [r for r in meus if r.get("status") == "Instalado"]
-
-        render_html(
-            f"""
-            <div class="cv-hero-purple">
-                <div class="cv-hero-label">📡 Meu Estoque de Rastreadores</div>
-                <div class="cv-hero-value">{len(comigo)} disponível(is)</div>
-                <div class="cv-hero-sub">Ao finalizar uma OS de Instalação, escolha o rastreador correspondente à empresa para dar baixa automática.</div>
-                <div class="cv-pill-row">
-                    <span class="cv-pill-light">Comigo: {len(comigo)}</span>
-                    <span class="cv-pill-green">✓ Instalados: {len(instalados_p)}</span>
-                </div>
-            </div>
-            """
-        )
-
-        if st.session_state.est_filtro not in ("Comigo", "Instalados"):
-            st.session_state.est_filtro = "Comigo"
-
-        p1, p2 = st.columns(2)
-        for idx, (col, ch_p, lbl_p) in enumerate(
-            [(p1, "Comigo", f"📦 Comigo ({len(comigo)})"), (p2, "Instalados", f"✅ Instalados ({len(instalados_p)})")]
-        ):
-            with col:
-                if idx == 0:
-                    render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
-                if st.button(
-                    lbl_p,
-                    key=f"est_p_flt_{ch_p}",
-                    type="primary" if st.session_state.est_filtro == ch_p else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state.est_filtro = ch_p
-                    st.rerun()
-
-        termo_p = st.text_input(
-            "Pesquisar estoque prestador",
-            placeholder="🔍 Pesquisar ID, IMEI, modelo, empresa ou placa...",
-            label_visibility="collapsed",
-            key="busca_est_prest",
-        ).strip()
-
-        lista_p = comigo if st.session_state.est_filtro == "Comigo" else instalados_p
-        if termo_p:
-            lista_p = [r for r in lista_p if corresponde_busca(r, termo_p)]
-
-        if not lista_p:
-            st.info(
-                "Nenhum rastreador sob sua responsabilidade no momento."
-                if st.session_state.est_filtro == "Comigo"
-                else "Nenhum rastreador instalado encontrado."
-            )
-            return
-
-        for r in lista_p:
-            orig = r.get("empresa_origem") or ""
-            b_cls = "cv-badge-red" if "sat" in orig.lower() else "cv-badge-purple"
-            badge_orig = html_badge_empresa(orig, mapa_empresas, b_cls)
-            ident_r = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"))
-            mod_p = f"Modelo: {esc(r.get('modelo'))} • " if (r.get("modelo") or "").strip() else ""
-            if r.get("status") == "Instalado":
-                st_badge = f'<span class="cv-badge-green">✅ Instalado • OS #{r.get("vistoria_id") or "-"}</span>'
-                det = f"{mod_p}🚗 <strong>{esc(r.get('placa_veiculo') or '-')}</strong> ({esc(r.get('cliente_nome') or '-')}) • {fmt_data_br(r.get('data_instalacao'))}"
-                card_cls = "cv-card-green"
-            else:
-                st_badge = '<span class="cv-badge-amber">📦 Disponível p/ Instalação</span>'
-                det = f"{mod_p}Entregue em {fmt_data_br(r.get('data_transferencia'))}"
-                card_cls = "cv-card-booked-red" if "sat" in orig.lower() else "cv-card-booked"
-
-            render_html(
-                f"""
-                <div class="{card_cls}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <span class="cv-card-title">📡 {esc(ident_r)}</span>
-                        <div style="display:flex;gap:5px;flex-wrap:wrap;">{badge_orig}{st_badge}</div>
-                    </div>
-                    <div class="cv-card-sub">{det}</div>
-                </div>
-                """
-            )
-            render_html('<div class="cv-card-sep"></div>')
-        return
-
-    # Visão completa do ADM
-    prestadores = carregar_prestadores()
-    externos_ativos = listar_prestadores_externos_ativos(prestadores)
-
-    c_central = [r for r in equipamentos_todos if r.get("status") == "Na Central"]
-    c_prest = [r for r in equipamentos_todos if r.get("status") == "Com Prestador"]
-    c_inst = [r for r in equipamentos_todos if r.get("status") == "Instalado"]
-    c_def = [r for r in equipamentos_todos if r.get("status") == "Defeito"]
-
-    disp_por_orig = {}
-    for r in c_central + c_prest:
-        orig_k = (r.get("empresa_origem") or "Outros").strip()
-        disp_por_orig[orig_k] = disp_por_orig.get(orig_k, 0) + 1
-    resumo_orig_txt = " • ".join(f"{k}: {v}" for k, v in sorted(disp_por_orig.items()))
-    sub_hero_est = (
-        f"Disponíveis p/ instalação ({len(c_central) + len(c_prest)}): {resumo_orig_txt}"
-        if resumo_orig_txt
-        else "Cadastre os rastreadores da AD Rastreamento ou SAT Company para controlar o estoque."
-    )
-
-    pill_def = f'<span class="cv-badge-danger">⚠️ Defeito: {len(c_def)}</span>' if c_def else ""
-    render_html(
-        f"""
-        <div class="cv-hero-purple">
-            <div class="cv-hero-label">📡 Estoque de Rastreadores</div>
-            <div class="cv-hero-value">{len(equipamentos_todos)} aparelho(s)</div>
-            <div class="cv-hero-sub">{esc(sub_hero_est)}</div>
-            <div class="cv-pill-row">
-                <span class="cv-pill-light">Central (AD): {len(c_central)}</span>
-                <span class="cv-pill-light">Prestadores: {len(c_prest)}</span>
-                <span class="cv-pill-green">✓ Instalados: {len(c_inst)}</span>
-                {pill_def}
-            </div>
-        </div>
-        """
-    )
-
-    a1, a2 = st.columns([1.6, 1.4])
-    with a1:
-        render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-        render_html('<span class="marker-hero-cta marker-hidden"></span>')
-        if st.button("+ Cadastrar Rastreador", key="btn_est_novo", use_container_width=True):
-            modal_cadastrar_rastreador(empresas_instaladoras, equipamentos_todos, nonce=proximo_nonce())
-    with a2:
-        render_html('<span class="marker-lavender marker-hidden"></span>')
-        if st.button(
-            "⇄ Transferir em Lote",
-            key="btn_est_tr_lote",
-            disabled=(not c_central or not externos_ativos),
-            use_container_width=True,
-        ):
-            modal_transferir_lote_rastreadores(c_central, prestadores, nonce=proximo_nonce())
-
-    termo_est = st.text_input(
-        "Pesquisar estoque",
-        placeholder="🔍 Pesquisar ID, IMEI, modelo, empresa, prestador ou placa...",
-        label_visibility="collapsed",
-        key="busca_est_adm",
-    ).strip()
-
-    if st.session_state.est_filtro not in ("Na Central", "Com Prestador", "Instalado", "Defeito"):
-        st.session_state.est_filtro = "Na Central"
-
-    if termo_est:
-        lista_exibir = [r for r in equipamentos_todos if corresponde_busca(r, termo_est)]
-        render_html(f'<div class="cv-day-summary-slim">🔍 Busca por "{esc(termo_est)}" • {len(lista_exibir)} aparelho(s)</div>')
-    else:
-        ef1, ef2, ef3, ef4 = st.columns(4)
-        for idx, (col, ch_e, lbl_e) in enumerate(
-            [
-                (ef1, "Na Central", f"Central ({len(c_central)})"),
-                (ef2, "Com Prestador", f"Técnicos ({len(c_prest)})"),
-                (ef3, "Instalado", f"Instalados ({len(c_inst)})"),
-                (ef4, "Defeito", f"Defeito ({len(c_def)})"),
-            ]
-        ):
-            with col:
-                if idx == 0:
-                    render_html('<span class="cv-filter-row-marker marker-hidden"></span>')
-                if st.button(
-                    lbl_e,
-                    key=f"est_flt_{ch_e}",
-                    type="primary" if st.session_state.est_filtro == ch_e else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state.est_filtro = ch_e
-                    st.session_state.confirmacao_pendente = None
-                    st.rerun()
-
-        mapa_listas = {
-            "Na Central": c_central,
-            "Com Prestador": c_prest,
-            "Instalado": c_inst,
-            "Defeito": c_def,
-        }
-        lista_exibir = mapa_listas[st.session_state.est_filtro]
-
-        origs_presentes = sorted({(r.get("empresa_origem") or "").strip() for r in lista_exibir if (r.get("empresa_origem") or "").strip()})
-        if st.session_state.est_filtro == "Com Prestador":
-            prests_presentes = sorted({(r.get("prestador_nome") or "").strip() for r in lista_exibir if (r.get("prestador_nome") or "").strip()})
-            if len(prests_presentes) > 1 or len(origs_presentes) > 1:
-                cf_e1, cf_e2 = st.columns(2)
-                with cf_e1:
-                    f_orig_e = st.selectbox("Empresa", ["Todas"] + origs_presentes, key="est_f_orig_p")
-                with cf_e2:
-                    f_pr_e = st.selectbox("Prestador", ["Todos"] + prests_presentes, key="est_f_pr_p")
-                if f_orig_e != "Todas":
-                    lista_exibir = [r for r in lista_exibir if (r.get("empresa_origem") or "").strip() == f_orig_e]
-                if f_pr_e != "Todos":
-                    lista_exibir = [r for r in lista_exibir if (r.get("prestador_nome") or "").strip() == f_pr_e]
-        elif len(origs_presentes) > 1:
-            f_orig_e = st.selectbox("Filtrar por Empresa Proprietária", ["Todas"] + origs_presentes, key=f"est_f_orig_{st.session_state.est_filtro}")
-            if f_orig_e != "Todas":
-                lista_exibir = [r for r in lista_exibir if (r.get("empresa_origem") or "").strip() == f_orig_e]
-
-    if not lista_exibir:
-        st.info("Nenhum rastreador encontrado nesta lista.")
-        return
-
-    for r in lista_exibir:
-        rid = r["id"]
-        orig = r.get("empresa_origem") or ""
-        eh_sat = "sat" in orig.lower()
-        badge_orig = html_badge_empresa(orig, mapa_empresas, "cv-badge-red" if eh_sat else "cv-badge-purple")
-        st_r = r.get("status") or "Na Central"
-        ident_r = fmt_identificacao_rastreador(r.get("codigo_id"), r.get("imei"))
-        mod_txt = f"Modelo: {esc(r.get('modelo'))} • " if (r.get("modelo") or "").strip() else ""
-        obs_r = (r.get("observacao") or "").strip()
-        obs_html = f'<div class="cv-card-sub">📝 {esc(obs_r)}</div>' if obs_r else ""
-
-        if st_r == "Na Central":
-            st_badge = '<span class="cv-badge-green">🟢 Na Central (AD)</span>'
-            det = f"{mod_txt}Cadastrado em {fmt_data_br(r.get('data_cadastro'))}"
-            card_cls = "cv-card-booked-red" if eh_sat else "cv-card-booked"
-            title_cls, sub_cls = "cv-card-title", "cv-card-sub"
-        elif st_r == "Com Prestador":
-            st_badge = f'<span class="cv-badge-amber">👷 Com {esc(r.get("prestador_nome") or "-")}</span>'
-            det = f"{mod_txt}Entregue em {fmt_data_br(r.get('data_transferencia'))}"
-            card_cls = "cv-card-pre"
-            title_cls, sub_cls = "cv-card-title", "cv-card-sub"
-        elif st_r == "Instalado":
-            prest_i = f" • 👷 {esc(r.get('prestador_nome'))}" if (r.get("prestador_nome") or "").strip() else ""
-            st_badge = f'<span class="cv-badge-green">✅ Instalado • OS #{r.get("vistoria_id") or "-"}</span>'
-            det = (
-                f"{mod_txt}🚗 <strong>{esc(r.get('placa_veiculo') or '-')}</strong> ({esc(r.get('cliente_nome') or '-')})"
-                f"{prest_i} • {fmt_data_br(r.get('data_instalacao'))}"
-            )
-            card_cls = "cv-card-green"
-            title_cls, sub_cls = "cv-card-green-title", "cv-card-green-sub"
-        else:
-            st_badge = '<span class="cv-badge-danger">⚠️ Com Defeito</span>'
-            det = f"{mod_txt}Cadastrado em {fmt_data_br(r.get('data_cadastro'))}"
-            card_cls = "cv-card-late"
-            title_cls, sub_cls = "cv-card-late-title", "cv-card-late-sub"
-
-        render_html(
-            f"""
-            <div class="{card_cls}">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span class="{title_cls}">📡 {esc(ident_r)}</span>
-                    <div style="display:flex;gap:5px;flex-wrap:wrap;">{badge_orig}{st_badge}</div>
-                </div>
-                <div class="{sub_cls}">{det}</div>
-                {obs_html}
-            </div>
-            """
-        )
-
-        if st_r == "Na Central":
-            b1, b2 = st.columns([2.2, 1.0])
-            with b1:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                if st.button("⇄ Transferir p/ Prestador", key=f"est_tr_{rid}", type="primary", use_container_width=True):
-                    modal_transferir_rastreador(r, prestadores, nonce=proximo_nonce())
-            with b2:
-                if st.button("⚙️ Editar", key=f"est_ed_{rid}", use_container_width=True):
-                    modal_editar_rastreador(r, empresas_instaladoras, prestadores, nonce=proximo_nonce())
-        elif st_r == "Com Prestador":
-            b1, b2 = st.columns([2.2, 1.0])
-            with b1:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                if st.button("↩️ Devolver p/ Central", key=f"est_dev_{rid}", use_container_width=True):
-                    try:
-                        supabase.table("vistorias_rastreadores").update(
-                            {"status": "Na Central", "prestador_nome": None, "data_transferencia": None}
-                        ).eq("id", rid).execute()
-                        limpar_cache_rastreadores()
-                        st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) devolvido para a Central (AD)!"
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro ao devolver rastreador: {e}")
-            with b2:
-                if st.button("⚙️ Editar", key=f"est_ed_{rid}", use_container_width=True):
-                    modal_editar_rastreador(r, empresas_instaladoras, prestadores, nonce=proximo_nonce())
-        elif st_r == "Defeito":
-            b1, b2 = st.columns([2.2, 1.0])
-            with b1:
-                render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
-                render_html('<span class="marker-green marker-hidden"></span>')
-                if st.button("🟢 Voltar p/ Central", key=f"est_fix_{rid}", use_container_width=True):
-                    try:
-                        supabase.table("vistorias_rastreadores").update(
-                            {"status": "Na Central", "prestador_nome": None}
-                        ).eq("id", rid).execute()
-                        limpar_cache_rastreadores()
-                        st.session_state.aviso_sucesso = f"Rastreador ({ident_r}) retornou à Central!"
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro ao atualizar: {e}")
-            with b2:
-                if st.button("⚙️ Editar", key=f"est_ed_{rid}", use_container_width=True):
-                    modal_editar_rastreador(r, empresas_instaladoras, prestadores, nonce=proximo_nonce())
-        else:
-            render_html('<span class="marker-drawer marker-hidden"></span>')
-            if st.button("⚙️ Detalhes / Editar", key=f"est_ed_{rid}", use_container_width=True):
-                modal_editar_rastreador(r, empresas_instaladoras, prestadores, nonce=proximo_nonce())
-
-        render_html('<div class="cv-card-sep"></div>')
 
 
 # =========================================================
@@ -10011,11 +9337,7 @@ def tela_pdf():
             mapa_wa_placa=mapa_wa_placa,
         )
 
-
-# =========================================================
-# BARRA SUPERIOR E BARRA INFERIOR FIXA (ADM: 7 | PRESTADOR: 4)
-# =========================================================
-# =========================================================
+        # =========================================================
 # TELA ASSISTENTE IA (EXCLUSIVA ADM — GEMINI + FUNCTION CALLING)
 # =========================================================
 def _parse_data_iso_estrita(texto: str):
@@ -10108,7 +9430,6 @@ def _preparar_senha_prestador(senha_plana: str, tab_prest: str, cols_prest: set)
             except Exception:
                 pass
     if col_hash:
-        import hashlib
         return {col_hash: hashlib.sha256(s.encode("utf-8")).hexdigest()}
     if col_plain:
         return {col_plain: s}
@@ -10207,7 +9528,6 @@ def _buscar_rastreadores_compativeis(empresa_nome: str, prestador_nome: str, tod
 
 def _enfileirar_acao_ia(acao: dict) -> int:
     fila = st.session_state.setdefault("ia_acoes_pendentes", [])
-    # Evita duplicar edição sobre o mesmo registro na mesma fila
     chave_nova = acao.get("chave_unica")
     if chave_nova:
         fila = [x for x in fila if x.get("chave_unica") != chave_nova]
@@ -10742,6 +10062,144 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "cat_emp": cat_emp,
         })
         return {"enfileirado": True, "agendamento_id": ag["id"], "total_na_fila": qtd}
+
+    def propor_reorganizar_rota_dia(
+        data_iso: str,
+        ids_em_ordem: str,
+        horarios_em_ordem: str = "",
+    ) -> dict:
+        """Reorganiza a sequência de OS de um dia trocando os horários REAIS (hora_agendamento) entre elas sem conflito falso.
+        ids_em_ordem: IDs separados por vírgula na nova ordem desejada (ex.: '91, 95, 92, 93, 94').
+        horarios_em_ordem (opcional): horários HH:MM separados por vírgula; se vazio, reaproveita os horários existentes dessas OS no dia em ordem crescente."""
+        dt = _parse_data_iso_estrita(data_iso)
+        if not dt:
+            return {"erro": "Data inválida. Use YYYY-MM-DD."}
+
+        ids_raw = [int(x) for x in re.findall(r"\d+", str(ids_em_ordem or ""))]
+        ids_lista = []
+        for i in ids_raw:
+            if i not in ids_lista:
+                ids_lista.append(i)
+        if len(ids_lista) < 2:
+            return {"erro": "Informe pelo menos 2 IDs de agendamentos separados por vírgula para reorganizar a ordem."}
+
+        ags_todos = carregar_agendamentos(apenas_agendadas=False)
+        mapa_ags = {int(a["id"]): a for a in ags_todos if a.get("id") is not None}
+
+        ags_alvo = []
+        for aid in ids_lista:
+            ag = mapa_ags.get(aid)
+            if not ag:
+                return {"erro": f"Agendamento #{aid} não encontrado."}
+            if ag.get("status") == "Concluida":
+                return {"erro": f"O agendamento #{aid} já está concluído e não pode entrar na reorganização."}
+            ags_alvo.append(ag)
+
+        horarios_finais = []
+        hr_str = str(horarios_em_ordem or "").strip()
+        if hr_str:
+            partes_h = [p.strip() for p in re.split(r"[,;\n]+", hr_str) if p.strip()]
+            if len(partes_h) != len(ids_lista):
+                return {
+                    "erro": f"Foram informados {len(partes_h)} horário(s) para {len(ids_lista)} OS. Informe a mesma quantidade ou deixe horarios_em_ordem vazio."
+                }
+            for p in partes_h:
+                hn = _normalizar_hora_estrita(p)
+                if not hn:
+                    return {"erro": f"Horário inválido: '{p}'. Use HH:MM."}
+                horarios_finais.append(hn)
+        else:
+            slots_existentes = []
+            for ag in ags_alvo:
+                if str(ag.get("data_agendamento") or "")[:10] == dt.isoformat():
+                    hn = normalizar_hora(ag.get("hora_agendamento"))
+                    if hn:
+                        slots_existentes.append(hn)
+            slots_existentes = sorted(set(slots_existentes), key=_hora_para_min)
+
+            if len(slots_existentes) < len(ids_lista):
+                _, livres_dia = obter_horarios_status(ags_todos, dt.isoformat(), feriados=feriados)
+                for lv in livres_dia:
+                    if lv not in slots_existentes and all(abs(_hora_para_min(lv) - _hora_para_min(s)) >= 90 for s in slots_existentes):
+                        slots_existentes.append(lv)
+                        if len(slots_existentes) >= len(ids_lista):
+                            break
+                slots_existentes.sort(key=_hora_para_min)
+
+            if len(slots_existentes) < len(ids_lista):
+                return {
+                    "erro": f"Só há {len(slots_existentes)} horário(s) disponível(is) em {dt.strftime('%d/%m/%Y')} para {len(ids_lista)} OS.",
+                    "horarios_encontrados": slots_existentes,
+                }
+            horarios_finais = slots_existentes[: len(ids_lista)]
+
+        for i in range(len(horarios_finais)):
+            for j in range(i + 1, len(horarios_finais)):
+                if abs(_hora_para_min(horarios_finais[i]) - _hora_para_min(horarios_finais[j])) < 90:
+                    return {
+                        "erro": f"Os horários {horarios_finais[i]} e {horarios_finais[j]} têm menos de 1h30 de intervalo entre si."
+                    }
+
+        ids_set = set(ids_lista)
+        outras_do_dia = [
+            a for a in ags_todos
+            if agendamento_ativo(a)
+            and int(a.get("id") or 0) not in ids_set
+            and str(a.get("data_agendamento") or "")[:10] == dt.isoformat()
+        ]
+        for hn in horarios_finais:
+            m_n = _hora_para_min(hn)
+            for out_a in outras_do_dia:
+                h_out = normalizar_hora(out_a.get("hora_agendamento"))
+                if h_out and abs(m_n - _hora_para_min(h_out)) < 90:
+                    return {
+                        "erro": f"Horário {hn} conflita com a OS #{out_a.get('id')} ({out_a.get('veiculo')} às {h_out}), que não foi incluída na reorganização."
+                    }
+
+        alteracoes = []
+        linhas = [("Data da Rota", f"{DIAS_SEMANA_COMPLETO[dt.weekday()]}, {dt.strftime('%d/%m/%Y')}")]
+        qtd_mudancas = 0
+
+        for pos, (ag, hr_novo) in enumerate(zip(ags_alvo, horarios_finais), start=1):
+            d_ant = str(ag.get("data_agendamento") or "")[:10]
+            h_ant = normalizar_hora(ag.get("hora_agendamento"))
+            mudou = (d_ant != dt.isoformat()) or (h_ant != hr_novo)
+            if mudou:
+                qtd_mudancas += 1
+            veic_pl = f"{ag.get('veiculo') or ''} ({ag.get('placa') or '-'})"
+            end_curto = (ag.get("endereco") or "").strip()
+            end_txt = f" • {end_curto[:45]}" if end_curto else ""
+            seta = f"era {h_ant} → agora {hr_novo}" if mudou else f"mantém {hr_novo}"
+            linhas.append((f"{pos}º • {hr_novo}", f"OS #{ag['id']} • {veic_pl} ({seta}){end_txt}"))
+            alteracoes.append(
+                {
+                    "ag": ag,
+                    "data_nova": dt.isoformat(),
+                    "hora_nova": hr_novo,
+                    "mudou": mudou,
+                }
+            )
+
+        if qtd_mudancas == 0:
+            return {"erro": "As OS já estão exatamente nessa ordem e nesses horários."}
+
+        qtd = _enfileirar_acao_ia(
+            {
+                "chave_unica": f"reorg_rota_{dt.isoformat()}",
+                "tipo": "reorganizar_rota",
+                "titulo": f"🗺️ Confirmar Nova Ordem da Rota ({qtd_mudancas} OS alteradas)",
+                "cor": "purple",
+                "rotulo_confirmar": "✅ Aplicar Nova Ordem",
+                "resumo_linhas": linhas,
+                "alteracoes": alteracoes,
+            }
+        )
+        return {
+            "enfileirado": True,
+            "os_alteradas": qtd_mudancas,
+            "total_na_fila": qtd,
+            "mensagem": "Card de confirmação exibido com os horários antigos e novos para o usuário clicar em Aplicar Nova Ordem.",
+        }
 
     def propor_cancelar_ou_frustrada(agendamento_id: int, acao: str = "frustrada", motivo: str = "") -> dict:
         """Enfileira marcar um agendamento como Frustrada ou excluí-lo. acao: 'frustrada' ou 'excluir'."""
@@ -11491,7 +10949,8 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
 
         url_wa = link_whatsapp_com_fallback(tel, msg_final)
         fila_wa = st.session_state.setdefault("ia_whatsapp_prontos", [])
-        chave_wa = f"{ag_id_int}_{re.sub(r'\\D', '', tel)}_{tipo_n}"
+        tel_dig = re.sub(r"\D", "", tel)
+        chave_wa = f"{ag_id_int}_{tel_dig}_{tipo_n}"
         fila_wa = [x for x in fila_wa if x.get("chave") != chave_wa]
         fila_wa.append(
             {
@@ -11513,148 +10972,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "total_botoes_whatsapp": len(fila_wa),
         }
 
-def propor_reorganizar_rota_dia(
-        data_iso: str,
-        ids_em_ordem: str,
-        horarios_em_ordem: str = "",
-    ) -> dict:
-        """Reorganiza a sequência de OS de um dia trocando os horários REAIS (hora_agendamento) entre elas sem conflito falso.
-        ids_em_ordem: IDs separados por vírgula na nova ordem desejada (ex.: '91, 95, 92, 93, 94').
-        horarios_em_ordem (opcional): horários HH:MM separados por vírgula; se vazio, reaproveita os próprios horários já existentes dessas OS no dia em ordem crescente."""
-        dt = _parse_data_iso_estrita(data_iso)
-        if not dt:
-            return {"erro": "Data inválida. Use YYYY-MM-DD."}
-
-        ids_raw = [int(x) for x in re.findall(r"\d+", str(ids_em_ordem or ""))]
-        ids_lista = []
-        for i in ids_raw:
-            if i not in ids_lista:
-                ids_lista.append(i)
-        if len(ids_lista) < 2:
-            return {"erro": "Informe pelo menos 2 IDs de agendamentos separados por vírgula para reorganizar a ordem."}
-
-        ags_todos = carregar_agendamentos(apenas_agendadas=False)
-        mapa_ags = {int(a["id"]): a for a in ags_todos if a.get("id") is not None}
-
-        ags_alvo = []
-        for aid in ids_lista:
-            ag = mapa_ags.get(aid)
-            if not ag:
-                return {"erro": f"Agendamento #{aid} não encontrado."}
-            if ag.get("status") == "Concluida":
-                return {"erro": f"O agendamento #{aid} já está concluído e não pode entrar na reorganização."}
-            ags_alvo.append(ag)
-
-        horarios_finais = []
-        hr_str = str(horarios_em_ordem or "").strip()
-        if hr_str:
-            partes_h = [p.strip() for p in re.split(r"[,;\n]+", hr_str) if p.strip()]
-            if len(partes_h) != len(ids_lista):
-                return {
-                    "erro": f"Foram informados {len(partes_h)} horário(s) para {len(ids_lista)} OS. Informe a mesma quantidade ou deixe horarios_em_ordem vazio para reaproveitar os horários do dia."
-                }
-            for p in partes_h:
-                hn = _normalizar_hora_estrita(p)
-                if not hn:
-                    return {"erro": f"Horário inválido: '{p}'. Use HH:MM."}
-                horarios_finais.append(hn)
-        else:
-            # Reaproveita os horários existentes dessas OS nesse dia, em ordem cronológica
-            slots_existentes = []
-            for ag in ags_alvo:
-                if str(ag.get("data_agendamento") or "")[:10] == dt.isoformat():
-                    hn = normalizar_hora(ag.get("hora_agendamento"))
-                    if hn:
-                        slots_existentes.append(hn)
-            slots_existentes = sorted(set(slots_existentes), key=_hora_para_min)
-
-            if len(slots_existentes) < len(ids_lista):
-                _, livres_dia = obter_horarios_status(ags_todos, dt.isoformat(), feriados=feriados)
-                for lv in livres_dia:
-                    if lv not in slots_existentes and all(abs(_hora_para_min(lv) - _hora_para_min(s)) >= 90 for s in slots_existentes):
-                        slots_existentes.append(lv)
-                        if len(slots_existentes) >= len(ids_lista):
-                            break
-                slots_existentes.sort(key=_hora_para_min)
-
-            if len(slots_existentes) < len(ids_lista):
-                return {
-                    "erro": f"Só há {len(slots_existentes)} horário(s) disponível(is) em {dt.strftime('%d/%m/%Y')} para {len(ids_lista)} OS.",
-                    "horarios_encontrados": slots_existentes,
-                }
-            horarios_finais = slots_existentes[: len(ids_lista)]
-
-        # Valida conflito entre os novos horários escolhidos
-        for i in range(len(horarios_finais)):
-            for j in range(i + 1, len(horarios_finais)):
-                if abs(_hora_para_min(horarios_finais[i]) - _hora_para_min(horarios_finais[j])) < 90:
-                    return {
-                        "erro": f"Os horários {horarios_finais[i]} e {horarios_finais[j]} têm menos de 1h30 de intervalo entre si."
-                    }
-
-        # Valida conflito apenas com OUTRAS OS do mesmo dia que NÃO estão sendo movidas
-        ids_set = set(ids_lista)
-        outras_do_dia = [
-            a for a in ags_todos
-            if agendamento_ativo(a)
-            and int(a.get("id") or 0) not in ids_set
-            and str(a.get("data_agendamento") or "")[:10] == dt.isoformat()
-        ]
-        for hn in horarios_finais:
-            m_n = _hora_para_min(hn)
-            for out_a in outras_do_dia:
-                h_out = normalizar_hora(out_a.get("hora_agendamento"))
-                if h_out and abs(m_n - _hora_para_min(h_out)) < 90:
-                    return {
-                        "erro": f"Horário {hn} conflita com a OS #{out_a.get('id')} ({out_a.get('veiculo')} às {h_out}), que não foi incluída na reorganização."
-                    }
-
-        alteracoes = []
-        linhas = [("Data da Rota", f"{DIAS_SEMANA_COMPLETO[dt.weekday()]}, {dt.strftime('%d/%m/%Y')}")]
-        qtd_mudancas = 0
-
-        for pos, (ag, hr_novo) in enumerate(zip(ags_alvo, horarios_finais), start=1):
-            d_ant = str(ag.get("data_agendamento") or "")[:10]
-            h_ant = normalizar_hora(ag.get("hora_agendamento"))
-            mudou = (d_ant != dt.isoformat()) or (h_ant != hr_novo)
-            if mudou:
-                qtd_mudancas += 1
-            veic_pl = f"{ag.get('veiculo') or ''} ({ag.get('placa') or '-'})"
-            end_curto = (ag.get("endereco") or "").strip()
-            end_txt = f" • {end_curto[:45]}" if end_curto else ""
-            seta = f"era {h_ant} → agora {hr_novo}" if mudou else f"mantém {hr_novo}"
-            linhas.append((f"{pos}º • {hr_novo}", f"OS #{ag['id']} • {veic_pl} ({seta}){end_txt}"))
-            alteracoes.append(
-                {
-                    "ag": ag,
-                    "data_nova": dt.isoformat(),
-                    "hora_nova": hr_novo,
-                    "mudou": mudou,
-                }
-            )
-
-        if qtd_mudancas == 0:
-            return {"erro": "As OS já estão exatamente nessa ordem e nesses horários."}
-
-        qtd = _enfileirar_acao_ia(
-            {
-                "chave_unica": f"reorg_rota_{dt.isoformat()}",
-                "tipo": "reorganizar_rota",
-                "titulo": f"🗺️ Confirmar Nova Ordem da Rota ({qtd_mudancas} OS alteradas)",
-                "cor": "purple",
-                "rotulo_confirmar": "✅ Aplicar Nova Ordem",
-                "resumo_linhas": linhas,
-                "alteracoes": alteracoes,
-            }
-        )
-        return {
-            "enfileirado": True,
-            "os_alteradas": qtd_mudancas,
-            "total_na_fila": qtd,
-            "mensagem": "Card de confirmação exibido com os horários antigos e novos para o usuário clicar em Aplicar Nova Ordem.",
-        }
-
-ferramentas = [
+    ferramentas = [
         consultar_horarios_livres,
         buscar_agendamentos,
         buscar_os_concluidas,
@@ -11678,9 +10996,8 @@ ferramentas = [
         propor_cadastrar_prestador,
         propor_editar_prestador,
         propor_gerenciar_feriado,
+        preparar_whatsapp_cliente,
     ]
-    if "preparar_whatsapp_cliente" in locals():
-        ferramentas.append(preparar_whatsapp_cliente)
     return ferramentas, {fn.__name__: fn for fn in ferramentas}
 
 
@@ -11939,8 +11256,6 @@ def _chamar_assistente_gemini(
     audio_bytes: bytes = None,
     audio_mime: str = "audio/wav",
 ) -> str:
-    import time as _t_sleep
-
     api_key = str(st.secrets.get("GEMINI_API_KEY", "") or "").strip()
     if not api_key:
         return "⚠️ Configure `GEMINI_API_KEY` nos Secrets do Streamlit Cloud antes de usar o Assistente IA."
@@ -12022,7 +11337,7 @@ def _chamar_assistente_gemini(
                         break
                     if eh_indisponivel:
                         if tentativa == 0:
-                            _t_sleep.sleep(1.5)
+                            time_mod.sleep(1.5)
                             continue
                         break
                     raise err
@@ -12199,7 +11514,8 @@ def tela_assistente_ia():
             <div class="cv-card">
                 <div class="cv-card-title">Controle total do aplicativo + WhatsApp em 1 toque</div>
                 <div class="cv-card-sub">
-                    Peça para agendar, reagendar OS, conferir estoque/financeiro ou <strong>mandar aviso no WhatsApp</strong>
+                    Peça para agendar, reagendar OS, reorganizar rotas por bairro, conferir estoque/financeiro ou
+                    <strong>mandar aviso no WhatsApp</strong>
                     (ex.: <em>"Avisa o cliente das 10h que estou chegando em 15 minutos"</em> ou
                     <em>"Prepara confirmação das OS de amanhã"</em>).
                 </div>
@@ -12224,7 +11540,6 @@ def tela_assistente_ia():
         else:
             render_html(f'<div class="ia-wrap-bot"><div class="ia-bubble-bot">{txt_html}</div></div>')
 
-    # Botões verdes prontos do WhatsApp (1 toque para abrir direto no cliente)
     wa_prontos = st.session_state.get("ia_whatsapp_prontos") or []
     if wa_prontos:
         for w in wa_prontos:
@@ -12245,7 +11560,6 @@ def tela_assistente_ia():
             st.session_state.ia_whatsapp_prontos = []
             st.rerun()
 
-    # Botão de 1 toque para reenviar caso a IA tenha sofrido pico momentâneo (503)
     retry_prompt = ""
     retry_audio = None
     retry_mime = "audio/wav"
@@ -12318,7 +11632,6 @@ def tela_assistente_ia():
 
     render_html('<div class="cv-card-sep"></div>')
 
-    # Campo principal (ideal para falar pelo microfone do teclado do celular ou digitar)
     render_html('<div class="ia-voz-label">🎤 Fale pelo microfone do teclado ou digite seu comando:</div>')
     with st.form("form_ia_chat", clear_on_submit=True):
         cmd_digitado = st.text_area(
@@ -12330,7 +11643,6 @@ def tela_assistente_ia():
         )
         enviou = st.form_submit_button("➤ Enviar comando", type="primary", use_container_width=True)
 
-    # Gravador interno opcional (recomendado para notebook ou áudios curtos de até 20s)
     audio_para_enviar = retry_audio
     audio_mime_enviar = retry_mime
     if hasattr(st, "audio_input"):
@@ -12403,12 +11715,8 @@ def tela_assistente_ia():
             st.session_state.ia_ultimo_erro_cmd = None
         st.session_state.ia_mensagens.append({"role": "assistant", "text": resposta_bot})
         st.rerun()
-# =========================================================
-# BARRA SUPERIOR E BARRA INFERIOR FIXA (ADM: 7 | PRESTADOR: 4)
-# =========================================================
-# =========================================================
-# BARRA SUPERIOR E MENU DE ABAS NO TOPO (LIVRE DO SELO)
-# =========================================================
+
+
 # =========================================================
 # TELA ESTOQUE AGRUPADO POR EMPRESA (GAVETAS EXPANSÍVEIS)
 # =========================================================
@@ -12440,7 +11748,6 @@ def tela_estoque_agrupado():
     else:
         r_base = list(todos_r)
 
-    # Estilos das pílulas de resumo dentro das gavetas
     render_html(
         """
         <style>
@@ -12467,7 +11774,6 @@ def tela_estoque_agrupado():
         """
     )
 
-    # Cabeçalho + botão de cadastrar (apenas ADM)
     if not modo_prest:
         ct1, ct2 = st.columns([2.6, 1.8])
         with ct1:
@@ -12483,7 +11789,6 @@ def tela_estoque_agrupado():
         tot_comigo = sum(1 for r in r_base if r.get("status") == "Com Prestador")
         render_html(f'<div class="cv-day-summary-slim">📡 Meu Estoque • {tot_comigo} disponível(is) com você</div>')
 
-    # Formulário de novo rastreador (ADM)
     if (not modo_prest) and st.session_state.est_abrir_cadastro:
         with st.container(border=True):
             render_html('<div class="cv-card-title" style="margin-bottom:8px;">📡 Cadastrar Novo Rastreador</div>')
@@ -12547,7 +11852,6 @@ def tela_estoque_agrupado():
                             st.session_state.aviso_sucesso = f"Rastreador ({fmt_identificacao_rastreador(cid_l, im_l, novo_mod.strip())}) cadastrado em {emp_final}!"
                             st.rerun()
 
-    # Busca e filtro de status
     fb1, fb2 = st.columns([2.4, 1.6])
     with fb1:
         render_html('<span class="cv-inline-pair-marker marker-hidden"></span>')
@@ -12577,7 +11881,6 @@ def tela_estoque_agrupado():
             return s == "Instalado"
         return s == filtro_st
 
-    # Agrupar por empresa (normalizando maiúsculas/minúsculas para não duplicar gavetas)
     grupos_todos = {}
     for r in r_base:
         emp_raw = (r.get("empresa_origem") or "Sem Empresa").strip() or "Sem Empresa"
@@ -12619,7 +11922,6 @@ def tela_estoque_agrupado():
 
         tot_disp_emp = qtd_central + sum(por_prest.values())
 
-        # Montar título resumido da gaveta (ex.: SAT Company — 12 rastreadores • 6 na Central • 6 com Josué)
         partes_res = []
         if modo_prest:
             partes_res.append(f"{sum(por_prest.values())} com você")
@@ -12640,12 +11942,10 @@ def tela_estoque_agrupado():
         detalhe_txt = f" ({' • '.join(partes_res)})" if partes_res else ""
         titulo_exp = f"📡 {nome_emp} — {qtd_titulo} rastreador(es){detalhe_txt}"
 
-        # Se o usuário buscou algo ou está editando um item desta empresa, abre automaticamente
         ids_desta_emp = {x.get("id") for x in itens_vis}
         abrir_auto = bool(busca_est) or (st.session_state.est_gerenciar_id in ids_desta_emp)
 
         with st.expander(titulo_exp, expanded=abrir_auto):
-            # Pílulas coloridas com a divisão completa no topo da gaveta
             pills_html = []
             if (not modo_prest) and qtd_central:
                 pills_html.append(f'<span class="est-pill est-pill-central">🏢 {qtd_central} na Central</span>')
@@ -12659,7 +11959,6 @@ def tela_estoque_agrupado():
             if pills_html:
                 render_html(f'<div class="est-pills">{"".join(pills_html)}</div>')
 
-            # Ordena: Na Central -> Com Prestador -> Instalado -> Defeito
             ordem_st = {"Na Central": 0, "Com Prestador": 1, "Instalado": 2, "Defeito": 3}
             itens_vis.sort(
                 key=lambda x: (
@@ -12717,7 +12016,6 @@ def tela_estoque_agrupado():
                             st.session_state.est_confirmar_exc_id = None
                             st.rerun()
 
-                    # Painel rápido de ações só para o rastreador clicado (mantém a tela super leve)
                     if st.session_state.est_gerenciar_id == rid:
                         with st.container(border=True):
                             if st_r in ("Na Central", "Com Prestador"):
@@ -12949,7 +12247,6 @@ def render_barra_inferior():
                     fechar_paineis_abertos()
                     st.rerun()
 
-    # Sub-menu em pílulas para grupos com 2 telas
     sub_abas = []
     if pag in ("Agenda", "Ordem de Serviço"):
         sub_abas = [
