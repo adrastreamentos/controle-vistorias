@@ -11513,7 +11513,7 @@ def _construir_ferramentas_ia(ctx: dict) -> tuple:
             "total_botoes_whatsapp": len(fila_wa),
         }
 
-   def propor_reorganizar_rota_dia(
+def propor_reorganizar_rota_dia(
         data_iso: str,
         ids_em_ordem: str,
         horarios_em_ordem: str = "",
